@@ -122,6 +122,14 @@ pub fn build_router_with_viewer(state: ServerState, viewer_dir: Option<PathBuf>)
             get(routes::get_render_plan),
         )
         .route(
+            "/api/v1/docs/{doc_id}/render-plan.bin",
+            get(routes::get_render_plan_binary),
+        )
+        .route(
+            "/api/docs/{doc_id}/render-plan.bin",
+            get(routes::get_render_plan_binary),
+        )
+        .route(
             "/api/v1/docs/{doc_id}/storeys/{storey_id}/svg",
             get(routes::get_storey_svg),
         )
@@ -244,6 +252,47 @@ mod tests {
         status: u16,
         headers: BTreeMap<String, String>,
         body: String,
+    }
+
+    struct HttpBytesResponse {
+        status: u16,
+        headers: BTreeMap<String, String>,
+        body: Vec<u8>,
+    }
+
+    async fn http_request_bytes(addr: SocketAddr, method: &str, path: &str) -> HttpBytesResponse {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let split_pos = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("missing HTTP header separator");
+        let head = std::str::from_utf8(&raw[..split_pos]).unwrap();
+        let body = raw[split_pos + 4..].to_vec();
+        let mut lines = head.lines();
+        let status_line = lines.next().unwrap();
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut headers = BTreeMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+        HttpBytesResponse {
+            status,
+            headers,
+            body,
+        }
     }
 
     async fn http_request(
@@ -1435,5 +1484,105 @@ mod tests {
         assert_eq!(err_json["code"], "NOT_FOUND");
 
         let _ = tx.send(());
+    }
+
+    #[tokio::test]
+    async fn render_plan_binary_endpoint_returns_valid_bmbp() {
+        let engine = Arc::new(BimEngine::in_memory());
+        let state = ServerState::new(engine);
+        let (addr, shutdown) = spawn_test_server(state).await;
+
+        let create = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs",
+            Some(&json!({ "id": "bin-http", "name": "Binary Render Test" })),
+        )
+        .await;
+        assert_eq!(create.status, 201);
+
+        let commit = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/commit/intent",
+            Some(&json!({
+                "requestId": "req-bin-1",
+                "baseRevision": 0,
+                "intent": {
+                    "type": "batch",
+                    "items": [
+                        {
+                            "as": "$mat",
+                            "intent": {
+                                "type": "createMaterial",
+                                "name": "Concrete",
+                                "category": "concrete",
+                                "color": "#cccccc",
+                                "opacity": 1.0
+                            }
+                        },
+                        {
+                            "as": "$wt",
+                            "intent": {
+                                "type": "createAssemblyType",
+                                "name": "Wall 200",
+                                "usage": "wall",
+                                "layers": [{ "materialId": "$mat", "thickness": 0.2, "role": "structure" }]
+                            }
+                        },
+                        {
+                            "as": "$b",
+                            "intent": { "type": "createBuilding", "name": "B1" }
+                        },
+                        {
+                            "as": "$s",
+                            "intent": {
+                                "type": "createStorey",
+                                "buildingId": "$b",
+                                "name": "L1",
+                                "elevation": 0.0,
+                                "height": 3.0
+                            }
+                        },
+                        {
+                            "as": "$w",
+                            "intent": {
+                                "type": "createWall",
+                                "storeyId": "$s",
+                                "typeId": "$wt",
+                                "name": "North Wall",
+                                "start": [0.0, 0.0],
+                                "end": [5.0, 0.0],
+                                "height": 3.0
+                            }
+                        }
+                    ]
+                }
+            })),
+        )
+        .await;
+        assert_eq!(commit.status, 200, "body: {}", commit.body);
+
+        let bin_resp =
+            http_request_bytes(addr, "GET", "/api/v1/docs/bin-http/render-plan.bin").await;
+        assert_eq!(bin_resp.status, 200);
+        assert_eq!(
+            bin_resp.headers.get("content-type").map(String::as_str),
+            Some("application/octet-stream")
+        );
+        assert!(bin_resp.body.starts_with(b"BMBP"));
+
+        let decoded = bimbo_render_plan::decode_render_plan_binary(&bin_resp.body).unwrap();
+        assert_eq!(decoded.revision, 1);
+        assert_eq!(decoded.meshes.len(), 1);
+        assert_eq!(decoded.meshes[0].name, "North Wall");
+        assert!(!decoded.meshes[0].positions.is_empty());
+
+        let alias_resp =
+            http_request_bytes(addr, "GET", "/api/docs/bin-http/render-plan.bin").await;
+        assert_eq!(alias_resp.status, 200);
+        assert!(alias_resp.body.starts_with(b"BMBP"));
+
+        let _ = shutdown.send(());
     }
 }

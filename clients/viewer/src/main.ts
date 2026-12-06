@@ -1,6 +1,8 @@
 import './style.css';
 import {
   BimboWsClient,
+  HttpStatusError,
+  fetchRenderPlanBinary,
   getClashes,
   getQuantities,
   getRenderPlan,
@@ -18,11 +20,13 @@ import {
   type PhaseEntity,
   type QuantityReport,
   type RenderPlan,
+  type RenderPlanOptions,
   type StoreyOverview,
   type WsConnectionStatus,
 } from './api';
 import { BimViewport, type CameraMode } from './viewport';
-import { createBimboSdk } from './sdk';
+import { createBimboSdk, type BimboSdkHandle } from './sdk';
+import { registerBaseTools } from './tools';
 
 interface AppState {
   docs: DocumentSummary[];
@@ -104,6 +108,9 @@ function buildShell(root: HTMLElement): {
   viewportHost: HTMLElement;
   hudEl: HTMLElement;
   toastEl: HTMLElement;
+  toolOptionsEl: HTMLElement;
+  toolBarEl: HTMLElement;
+  toolStatusEl: HTMLElement;
   inspectorHost: HTMLElement;
   rawToggleBtn: HTMLButtonElement;
   quantitiesHost: HTMLElement;
@@ -189,7 +196,12 @@ function buildShell(root: HTMLElement): {
   const viewportHost = el('div', 'viewport-canvas-host');
   const hudEl = el('div', 'viewport-hud', 'Z-UP · Ready');
   const toastEl = el('div', 'viewport-toast');
-  vpWrap.append(viewportHost, hudEl, toastEl);
+  const toolDock = el('div', 'tool-dock');
+  const toolOptionsEl = el('div', 'tool-options-strip');
+  const toolBarEl = el('div', 'tool-bar');
+  const toolStatusEl = el('div', 'tool-status', 'Ready');
+  toolDock.append(toolOptionsEl, toolBarEl, toolStatusEl);
+  vpWrap.append(viewportHost, hudEl, toastEl, toolDock);
 
   // Right sidebar
   const rightSide = el('aside', 'sidebar sidebar-right');
@@ -276,6 +288,9 @@ function buildShell(root: HTMLElement): {
     viewportHost,
     hudEl,
     toastEl,
+    toolOptionsEl,
+    toolBarEl,
+    toolStatusEl,
     inspectorHost,
     rawToggleBtn,
     quantitiesHost,
@@ -324,6 +339,21 @@ function bootstrap(): void {
   let refreshTimer: number | null = null;
   let refreshInFlight = false;
   let refreshQueued = false;
+  let sdkHandle: BimboSdkHandle | null = null;
+
+  const loadRenderPlanFast = async (
+    docId: string,
+    opts: RenderPlanOptions,
+  ): Promise<RenderPlan> => {
+    try {
+      return await fetchRenderPlanBinary(docId, opts);
+    } catch (err) {
+      if (err instanceof HttpStatusError && err.status === 404) {
+        return await getRenderPlan(docId, opts);
+      }
+      throw err;
+    }
+  };
 
   const showToast = (message: string) => {
     ui.toastEl.textContent = message;
@@ -776,6 +806,7 @@ function bootstrap(): void {
     viewport.setSelectedEntity(entityId);
     renderTree();
     updateHud();
+    sdkHandle?.notifySelectionChange(entityId);
 
     if (!entityId || !state.docId) {
       state.inspected = null;
@@ -805,7 +836,7 @@ function bootstrap(): void {
   const reloadRenderPlanOnly = async () => {
     if (!state.docId) return;
     try {
-      const plan = await getRenderPlan(state.docId, {
+      const plan = await loadRenderPlanFast(state.docId, {
         storeyIds: state.storeyFilter ? [state.storeyFilter] : undefined,
         phaseId: state.phaseFilter || undefined,
         spaces: state.showSpaces,
@@ -842,7 +873,7 @@ function bootstrap(): void {
           queryAllCompactEntities(docId, state.phaseFilter || undefined),
           getClashes(docId, 0),
           getQuantities(docId, state.phaseFilter || undefined),
-          getRenderPlan(docId, {
+          loadRenderPlanFast(docId, {
             storeyIds: state.storeyFilter ? [state.storeyFilter] : undefined,
             phaseId: state.phaseFilter || undefined,
             spaces: state.showSpaces,
@@ -1098,14 +1129,64 @@ function bootstrap(): void {
     void loadStoreySvgIntoModal();
   });
 
-  createBimboSdk({
+  const renderToolbar = () => {
+    if (!sdkHandle) return;
+    const tools = sdkHandle.sdk.listTools();
+    const activeId = sdkHandle.sdk.getActiveTool();
+    ui.toolBarEl.replaceChildren();
+    for (const t of tools) {
+      const btn = el(
+        'button',
+        `tool-btn${t.id === activeId ? ' is-active' : ''}`,
+      );
+      btn.title = t.hint ? `${t.label} (${t.hotkey ?? ''}): ${t.hint}` : t.label;
+      btn.append(el('span', undefined, t.label));
+      if (t.hotkey) {
+        btn.append(el('span', 'tool-hotkey', t.hotkey));
+      }
+      btn.addEventListener('click', () => {
+        sdkHandle?.sdk.setActiveTool(t.id);
+      });
+      ui.toolBarEl.append(btn);
+    }
+
+    const activeTool = sdkHandle.getTool(activeId);
+    ui.toolOptionsEl.replaceChildren();
+    if (activeTool?.renderOptions) {
+      activeTool.renderOptions(ui.toolOptionsEl);
+    }
+    ui.toolOptionsEl.classList.toggle(
+      'visible',
+      ui.toolOptionsEl.childElementCount > 0,
+    );
+  };
+
+  sdkHandle = createBimboSdk({
     getDocId: () => state.docId,
     getRevision: () => state.revision,
     getSelection: () => state.selectedEntityId,
+    getActiveStorey: () => {
+      const storeys = collectAllStoreys(state.summary);
+      if (storeys.length === 0) return null;
+      const picked = state.storeyFilter
+        ? storeys.find((s) => s.id === state.storeyFilter)
+        : storeys[0];
+      const target = picked ?? storeys[0];
+      return target ? { id: target.id, elevation: target.elevation } : null;
+    },
     select: (entityId) => selectEntity(entityId),
     refresh: () => refreshActiveDocument(),
     viewport,
+    onToolsChange: renderToolbar,
+    onActiveToolChange: renderToolbar,
+    onStatus: (text) => {
+      ui.toolStatusEl.textContent = text;
+    },
   });
+
+  registerBaseTools();
+  sdkHandle.sdk.setActiveTool('select');
+  window.addEventListener('keydown', sdkHandle.handleKeyDown);
 
   renderToggleChips();
   renderInspector();

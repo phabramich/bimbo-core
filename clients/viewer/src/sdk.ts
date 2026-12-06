@@ -7,17 +7,41 @@ import {
   type Point3,
   type QuantityReport,
 } from './api';
-import type { BimViewport, PreviewMesh } from './viewport';
+import type { BimViewport, PreviewLine, PreviewMesh } from './viewport';
 
-export type { PreviewMesh } from './viewport';
+export type { PreviewLine, PreviewMesh } from './viewport';
+
+export interface ActiveStoreyInfo {
+  id: string;
+  elevation: number;
+}
+
+export interface BimboToolInfo {
+  id: string;
+  label: string;
+  hotkey?: string;
+  hint?: string;
+}
+
+export interface BimboTool extends BimboToolInfo {
+  onActivate?: () => void | Promise<void>;
+  onDeactivate?: () => void;
+  onKeyDown?: (e: KeyboardEvent) => void;
+  onSelectionChange?: (entityId: string | null) => void;
+  renderOptions?: (container: HTMLElement) => void;
+}
 
 export interface BimboSdkContext {
   getDocId: () => string | null;
   getRevision: () => number;
   getSelection: () => string | null;
+  getActiveStorey: () => ActiveStoreyInfo | null;
   select: (entityId: string | null) => Promise<void>;
   refresh: () => Promise<void>;
   viewport: BimViewport;
+  onToolsChange?: () => void;
+  onActiveToolChange?: (id: string, tool: BimboTool) => void;
+  onStatus?: (text: string) => void;
 }
 
 export interface BimboSdk {
@@ -25,6 +49,8 @@ export interface BimboSdk {
   revision: () => number;
   getSelection: () => string | null;
   select: (entityId: string | null) => Promise<void>;
+  onSelectionChange: (cb: (entityId: string | null) => void) => () => void;
+  getActiveStorey: () => ActiveStoreyInfo | null;
   plan: (intent: unknown) => Promise<unknown>;
   commit: (intent: unknown, requestId?: string) => Promise<unknown>;
   undo: (requestId?: string) => Promise<unknown>;
@@ -34,9 +60,19 @@ export interface BimboSdk {
   clashes: (clearance?: number) => Promise<ClashesResponse>;
   quantities: (phaseId?: string) => Promise<QuantityReport>;
   pickEntity: () => Promise<string | null>;
-  pickPoint: (zPlane?: number) => Promise<Point3 | null>;
+  pickPoint: (
+    zPlane?: number,
+    onHover?: (pt: Point3) => void,
+  ) => Promise<Point3 | null>;
+  cancelPick: () => void;
   setPreview: (meshes: PreviewMesh[]) => void;
+  setPreviewLines: (lines: PreviewLine[]) => void;
   clearPreview: () => void;
+  showStatus: (text: string) => void;
+  registerTool: (tool: BimboTool) => void;
+  setActiveTool: (id: string) => void;
+  getActiveTool: () => string;
+  listTools: () => BimboToolInfo[];
 }
 
 declare global {
@@ -89,12 +125,58 @@ function makeRequestId(provided?: string): string {
   return `sdk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function createBimboSdk(ctx: BimboSdkContext): BimboSdk {
+export interface BimboSdkHandle {
+  sdk: BimboSdk;
+  notifySelectionChange: (entityId: string | null) => void;
+  getTool: (id: string) => BimboTool | undefined;
+  handleKeyDown: (e: KeyboardEvent) => void;
+}
+
+export function createBimboSdk(ctx: BimboSdkContext): BimboSdkHandle {
+  const tools = new Map<string, BimboTool>();
+  const selectionListeners = new Set<(entityId: string | null) => void>();
+  let activeToolId = 'select';
+  let activationSeq = 0;
+
+  const setActiveTool = (id: string): void => {
+    const next = tools.get(id);
+    if (!next) return;
+    const prev = tools.get(activeToolId);
+    activationSeq += 1;
+    const mySeq = activationSeq;
+
+    ctx.viewport.cancelPick();
+    ctx.viewport.clearPreview();
+    if (prev && prev.id !== id) {
+      prev.onDeactivate?.();
+    }
+    activeToolId = id;
+    ctx.onStatus?.(next.hint ?? next.label);
+    ctx.onActiveToolChange?.(id, next);
+
+    Promise.resolve(next.onActivate?.()).catch((err) => {
+      if (mySeq === activationSeq) {
+        ctx.onStatus?.(
+          `${next.label} error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    });
+  };
+
   const sdk: BimboSdk = {
     docId: () => ctx.getDocId(),
     revision: () => ctx.getRevision(),
     getSelection: () => ctx.getSelection(),
     select: (entityId) => ctx.select(entityId),
+
+    onSelectionChange: (cb) => {
+      selectionListeners.add(cb);
+      return () => {
+        selectionListeners.delete(cb);
+      };
+    },
+
+    getActiveStorey: () => ctx.getActiveStorey(),
 
     plan: (intent) => {
       const id = requireDocId(ctx);
@@ -156,11 +238,77 @@ export function createBimboSdk(ctx: BimboSdkContext): BimboSdk {
     quantities: (phaseId) => getQuantities(requireDocId(ctx), phaseId),
 
     pickEntity: () => ctx.viewport.pickEntity(),
-    pickPoint: (zPlane = 0) => ctx.viewport.pickPoint(zPlane),
+    pickPoint: (zPlane, onHover) => ctx.viewport.pickPoint(zPlane, onHover),
+    cancelPick: () => ctx.viewport.cancelPick(),
     setPreview: (meshes) => ctx.viewport.setPreview(meshes),
+    setPreviewLines: (lines) => ctx.viewport.setPreviewLines(lines),
     clearPreview: () => ctx.viewport.clearPreview(),
+    showStatus: (text) => ctx.onStatus?.(text),
+
+    registerTool: (tool) => {
+      tools.set(tool.id, tool);
+      ctx.onToolsChange?.();
+    },
+
+    setActiveTool,
+    getActiveTool: () => activeToolId,
+    listTools: () =>
+      Array.from(tools.values()).map(({ id, label, hotkey, hint }) => ({
+        id,
+        label,
+        hotkey,
+        hint,
+      })),
   };
 
   window.bimbo = sdk;
-  return sdk;
+
+  const notifySelectionChange = (entityId: string | null): void => {
+    const active = tools.get(activeToolId);
+    active?.onSelectionChange?.(entityId);
+    for (const cb of selectionListeners) {
+      cb(entityId);
+    }
+  };
+
+  const handleKeyDown = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+
+    const active = tools.get(activeToolId);
+    active?.onKeyDown?.(e);
+    if (e.defaultPrevented) return;
+
+    if (e.key === 'Escape' && activeToolId !== 'select' && tools.has('select')) {
+      e.preventDefault();
+      setActiveTool('select');
+      return;
+    }
+
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.length === 1) {
+      const upper = e.key.toUpperCase();
+      for (const tool of tools.values()) {
+        if (tool.hotkey && tool.hotkey.toUpperCase() === upper) {
+          e.preventDefault();
+          setActiveTool(tool.id);
+          return;
+        }
+      }
+    }
+  };
+
+  return {
+    sdk,
+    notifySelectionChange,
+    getTool: (id) => tools.get(id),
+    handleKeyDown,
+  };
 }

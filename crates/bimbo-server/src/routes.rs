@@ -14,8 +14,9 @@ use bimbo_intents::{
     check_model, compile_intent, intent_json_schema, CompiledIntent, IntentError, UuidIdGenerator,
 };
 use bimbo_render_plan::{
-    build_render_plan, export_model_to_ifc43, export_render_plan_to_glb, render_storey_svg,
-    RenderError, RenderPlan, RenderPlanOptions, SvgOptions,
+    build_render_plan, encode_render_plan_binary_for_doc, export_model_to_ifc43,
+    export_render_plan_to_glb, render_storey_svg, RenderError, RenderPlan, RenderPlanOptions,
+    SvgOptions,
 };
 use bimbo_schema::{
     entity_json_schema, model_json_schema, patch_transaction_json_schema, BimboModel, EntityId,
@@ -457,12 +458,7 @@ pub async fn redo_doc(
     Ok(commit_result_response(commit))
 }
 
-pub async fn get_render_plan(
-    State(state): State<ServerState>,
-    Path(doc_id): Path<String>,
-    Query(query): Query<RenderPlanQuery>,
-) -> Result<Json<RenderPlan>, ApiError> {
-    let snapshot = state.engine.get_snapshot(&doc_id)?;
+fn build_render_plan_options(query: RenderPlanQuery) -> RenderPlanOptions {
     let defaults = RenderPlanOptions::default();
     let storey_ids = query.storey_ids.and_then(|raw| {
         let ids: Vec<String> = raw
@@ -477,7 +473,7 @@ pub async fn get_render_plan(
             Some(ids)
         }
     });
-    let opts = RenderPlanOptions {
+    RenderPlanOptions {
         storey_ids,
         include_spaces: query.spaces.unwrap_or(defaults.include_spaces),
         include_openings: query.openings.unwrap_or(defaults.include_openings),
@@ -485,9 +481,35 @@ pub async fn get_render_plan(
         phase_id: query.phase_id,
         include_rebar: query.include_rebar.unwrap_or(defaults.include_rebar),
         max_chord_err: query.max_chord_err.unwrap_or(defaults.max_chord_err),
-    };
+    }
+}
+
+pub async fn get_render_plan(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<RenderPlanQuery>,
+) -> Result<Json<RenderPlan>, ApiError> {
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    let opts = build_render_plan_options(query);
     let plan = build_render_plan(&snapshot, &opts);
     Ok(Json(plan))
+}
+
+pub async fn get_render_plan_binary(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<RenderPlanQuery>,
+) -> Result<Response, ApiError> {
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    let opts = build_render_plan_options(query);
+    let plan = build_render_plan(&snapshot, &opts);
+    let bytes = encode_render_plan_binary_for_doc(&doc_id, &plan)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
 }
 
 pub async fn get_storey_svg(

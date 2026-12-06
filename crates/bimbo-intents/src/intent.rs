@@ -1920,6 +1920,20 @@ pub enum Intent {
         bottom_elevation: f64,
     },
 
+    // ---------- Interactive Authoring Transforms ----------
+    #[serde(rename_all = "camelCase")]
+    MoveEntity {
+        entity_id: EntityId,
+        delta: Point3,
+        #[serde(default)]
+        stretch_connected: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    PushPullEntity {
+        entity_id: EntityId,
+        delta_height: f64,
+    },
+
     // ---------- Generic Delete & Batch ----------
     #[serde(rename_all = "camelCase")]
     DeleteEntity {
@@ -2026,6 +2040,8 @@ impl Intent {
             Self::SyncGroupFromTemplate { .. } => "syncGroupFromTemplate",
             Self::AddTerrainPoints { .. } => "addTerrainPoints",
             Self::ExcavateTerrain { .. } => "excavateTerrain",
+            Self::MoveEntity { .. } => "moveEntity",
+            Self::PushPullEntity { .. } => "pushPullEntity",
             Self::DeleteEntity { .. } => "deleteEntity",
             Self::Batch { .. } => "batch",
         }

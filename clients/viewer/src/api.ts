@@ -61,9 +61,10 @@ export interface RenderMesh {
   materialId: string | null;
   color: string;
   opacity: number;
-  positions: Point3[];
-  normals: Point3[];
-  indices: number[];
+  doubleSided?: boolean;
+  positions: Point3[] | Float32Array;
+  normals: Point3[] | Float32Array;
+  indices: number[] | Uint32Array;
   aabb: Aabb3;
 }
 
@@ -227,10 +228,16 @@ export async function getSummary(docId: string): Promise<DocumentSummaryView> {
   );
 }
 
-export async function getRenderPlan(
-  docId: string,
-  opts: RenderPlanOptions,
-): Promise<RenderPlan> {
+export class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function buildRenderPlanQuery(opts: RenderPlanOptions): string {
   const params = new URLSearchParams();
   if (opts.storeyIds && opts.storeyIds.length > 0) {
     params.set('storeyIds', opts.storeyIds.join(','));
@@ -254,7 +261,155 @@ export async function getRenderPlan(
     params.set('maxChordErr', String(opts.maxChordErr));
   }
   const qs = params.toString();
-  const suffix = qs ? `?${qs}` : '';
+  return qs ? `?${qs}` : '';
+}
+
+interface BinaryMeshHeader {
+  entityId: string;
+  entityType: string;
+  name: string;
+  buildingId?: string | null;
+  storeyId?: string | null;
+  materialId?: string | null;
+  color: string;
+  opacity: number;
+  doubleSided?: boolean;
+  aabb?: Aabb3;
+  posByteOffset: number;
+  posFloatCount: number;
+  normByteOffset: number;
+  normFloatCount: number;
+  idxByteOffset: number;
+  idxCount: number;
+}
+
+interface BinaryPlanHeader {
+  docId?: string;
+  revision: number;
+  bbox: Aabb3 | null;
+  instances?: InstanceMeshRef[];
+  gridLines?: RenderLine[];
+  spaces?: unknown[];
+  meshes: BinaryMeshHeader[];
+}
+
+export function parseRenderPlanBinary(buffer: ArrayBuffer): RenderPlan {
+  if (buffer.byteLength < 12) {
+    throw new Error('Invalid BMBP payload: shorter than 12 bytes');
+  }
+  const magic = new Uint8Array(buffer, 0, 4);
+  if (
+    magic[0] !== 0x42 ||
+    magic[1] !== 0x4d ||
+    magic[2] !== 0x42 ||
+    magic[3] !== 0x50
+  ) {
+    throw new Error('Invalid BMBP magic header');
+  }
+  const view = new DataView(buffer);
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported BMBP version: ${version}`);
+  }
+  const jsonLen = view.getUint32(8, true);
+  const binStart = 12 + jsonLen;
+  if (binStart > buffer.byteLength) {
+    throw new Error('Invalid BMBP payload: JSON header truncated');
+  }
+
+  const jsonBytes = new Uint8Array(buffer, 12, jsonLen);
+  const header = JSON.parse(
+    new TextDecoder().decode(jsonBytes),
+  ) as BinaryPlanHeader;
+
+  const meshes: RenderMesh[] = header.meshes.map((mh) => {
+    const positions = new Float32Array(
+      buffer,
+      binStart + mh.posByteOffset,
+      mh.posFloatCount,
+    );
+    const normals = new Float32Array(
+      buffer,
+      binStart + mh.normByteOffset,
+      mh.normFloatCount,
+    );
+    const indices = new Uint32Array(
+      buffer,
+      binStart + mh.idxByteOffset,
+      mh.idxCount,
+    );
+
+    let aabb = mh.aabb;
+    if (!aabb) {
+      if (positions.length >= 3) {
+        const min: Point3 = [positions[0]!, positions[1]!, positions[2]!];
+        const max: Point3 = [positions[0]!, positions[1]!, positions[2]!];
+        for (let i = 3; i < positions.length; i += 3) {
+          const x = positions[i]!;
+          const y = positions[i + 1]!;
+          const z = positions[i + 2]!;
+          if (x < min[0]) min[0] = x;
+          if (y < min[1]) min[1] = y;
+          if (z < min[2]) min[2] = z;
+          if (x > max[0]) max[0] = x;
+          if (y > max[1]) max[1] = y;
+          if (z > max[2]) max[2] = z;
+        }
+        aabb = { min, max };
+      } else {
+        aabb = { min: [0, 0, 0], max: [0, 0, 0] };
+      }
+    }
+
+    return {
+      entityId: mh.entityId,
+      entityType: mh.entityType,
+      name: mh.name,
+      buildingId: mh.buildingId ?? null,
+      storeyId: mh.storeyId ?? null,
+      materialId: mh.materialId ?? null,
+      color: mh.color,
+      opacity: mh.opacity,
+      doubleSided: mh.doubleSided ?? true,
+      positions,
+      normals,
+      indices,
+      aabb,
+    };
+  });
+
+  return {
+    revision: header.revision,
+    meshes,
+    instances: header.instances ?? [],
+    lines: header.gridLines ?? [],
+    worldAabb: header.bbox ?? null,
+  };
+}
+
+export async function fetchRenderPlanBinary(
+  docId: string,
+  opts: RenderPlanOptions,
+): Promise<RenderPlan> {
+  const suffix = buildRenderPlanQuery(opts);
+  const resp = await fetch(
+    `/api/v1/docs/${encodeURIComponent(docId)}/render-plan.bin${suffix}`,
+  );
+  if (!resp.ok) {
+    throw new HttpStatusError(
+      resp.status,
+      `Binary RenderPlan failed (${resp.status} ${resp.statusText})`,
+    );
+  }
+  const buffer = await resp.arrayBuffer();
+  return parseRenderPlanBinary(buffer);
+}
+
+export async function getRenderPlan(
+  docId: string,
+  opts: RenderPlanOptions,
+): Promise<RenderPlan> {
+  const suffix = buildRenderPlanQuery(opts);
   return fetchJson<RenderPlan>(
     `/api/v1/docs/${encodeURIComponent(docId)}/render-plan${suffix}`,
   );

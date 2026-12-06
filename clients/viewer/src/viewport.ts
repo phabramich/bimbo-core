@@ -26,13 +26,27 @@ export interface PreviewMesh {
   wireframe?: boolean;
 }
 
+export interface PreviewLine {
+  points?: Point3[];
+  start?: Point3;
+  end?: Point3;
+  color?: string;
+  closed?: boolean;
+  dashed?: boolean;
+}
+
 export interface ViewportCallbacks {
   onSelectEntity: (entityId: string | null) => void;
 }
 
 type ActivePick =
   | { kind: 'entity'; resolve: (id: string | null) => void }
-  | { kind: 'point'; zPlane: number; resolve: (pt: Point3 | null) => void };
+  | {
+      kind: 'point';
+      zPlane: number | undefined;
+      onHover?: (pt: Point3) => void;
+      resolve: (pt: Point3 | null) => void;
+    };
 
 interface HighlightBackup {
   mesh: THREE.Mesh;
@@ -61,6 +75,7 @@ export class BimViewport {
   private readonly clashesGroup = new THREE.Group();
   private readonly selectionBoxGroup = new THREE.Group();
   private readonly previewGroup = new THREE.Group();
+  private readonly previewLinesGroup = new THREE.Group();
 
   private readonly gltfLoader = new GLTFLoader();
   private readonly gltfCache = new Map<string, Promise<THREE.Group | null>>();
@@ -132,6 +147,7 @@ export class BimViewport {
     this.clashesGroup.name = 'bimbo:clashes';
     this.selectionBoxGroup.name = 'bimbo:selectionBox';
     this.previewGroup.name = 'bimbo:preview';
+    this.previewLinesGroup.name = 'bimbo:previewLines';
 
     this.scene.add(
       this.meshesGroup,
@@ -142,6 +158,7 @@ export class BimViewport {
       this.clashesGroup,
       this.selectionBoxGroup,
       this.previewGroup,
+      this.previewLinesGroup,
     );
 
     this.handleResize();
@@ -151,6 +168,10 @@ export class BimViewport {
     this.renderer.domElement.addEventListener(
       'pointerdown',
       this.onPointerDown,
+    );
+    this.renderer.domElement.addEventListener(
+      'pointermove',
+      this.onPointerMove,
     );
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
@@ -502,12 +523,63 @@ export class BimViewport {
     });
   }
 
-  pickPoint(zPlane = 0): Promise<Point3 | null> {
+  pickPoint(
+    zPlane?: number,
+    onHover?: (pt: Point3) => void,
+  ): Promise<Point3 | null> {
     this.cancelActivePick();
     return new Promise((resolve) => {
-      this.activePick = { kind: 'point', zPlane, resolve };
+      this.activePick = { kind: 'point', zPlane, onHover, resolve };
       this.renderer.domElement.style.cursor = 'crosshair';
     });
+  }
+
+  cancelPick(): void {
+    this.cancelActivePick();
+  }
+
+  setPreviewLines(lines: PreviewLine[]): void {
+    this.disposeGroup(this.previewLinesGroup);
+    for (const line of lines) {
+      const rawPts: Point3[] = line.points
+        ? [...line.points]
+        : line.start && line.end
+          ? [line.start, line.end]
+          : [];
+      if (rawPts.length < 2) continue;
+      if (line.closed) {
+        const first = rawPts[0];
+        if (first) rawPts.push(first);
+      }
+
+      const vectors = rawPts.map((p) => new THREE.Vector3(p[0], p[1], p[2] + 0.004));
+      const geo = new THREE.BufferGeometry().setFromPoints(vectors);
+      const color = line.color ?? '#38bdf8';
+      if (line.dashed) {
+        const mat = new THREE.LineDashedMaterial({
+          color,
+          dashSize: 0.35,
+          gapSize: 0.2,
+          transparent: true,
+          opacity: 0.95,
+          depthTest: false,
+        });
+        const l = new THREE.Line(geo, mat);
+        l.computeLineDistances();
+        l.renderOrder = 999;
+        this.previewLinesGroup.add(l);
+      } else {
+        const mat = new THREE.LineBasicMaterial({
+          color,
+          transparent: true,
+          opacity: 0.95,
+          depthTest: false,
+        });
+        const l = new THREE.Line(geo, mat);
+        l.renderOrder = 999;
+        this.previewLinesGroup.add(l);
+      }
+    }
   }
 
   setPreview(meshes: PreviewMesh[]): void {
@@ -562,6 +634,7 @@ export class BimViewport {
 
   clearPreview(): void {
     this.disposeGroup(this.previewGroup);
+    this.disposeGroup(this.previewLinesGroup);
   }
 
   dispose(): void {
@@ -571,6 +644,10 @@ export class BimViewport {
     this.renderer.domElement.removeEventListener(
       'pointerdown',
       this.onPointerDown,
+    );
+    this.renderer.domElement.removeEventListener(
+      'pointermove',
+      this.onPointerMove,
     );
     this.renderer.domElement.removeEventListener(
       'pointerup',
@@ -586,42 +663,62 @@ export class BimViewport {
     this.disposeGroup(this.clashesGroup);
     this.disposeGroup(this.selectionBoxGroup);
     this.disposeGroup(this.previewGroup);
+    this.disposeGroup(this.previewLinesGroup);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
 
   private addRenderMesh(m: RenderMesh): void {
-    const vertCount = m.positions.length;
+    let posArr: Float32Array;
+    let vertCount: number;
+    if (m.positions instanceof Float32Array) {
+      posArr = m.positions;
+      vertCount = Math.floor(posArr.length / 3);
+    } else {
+      vertCount = m.positions.length;
+      posArr = new Float32Array(vertCount * 3);
+      for (let i = 0; i < vertCount; i++) {
+        const p = m.positions[i];
+        if (p) {
+          posArr[i * 3] = p[0];
+          posArr[i * 3 + 1] = p[1];
+          posArr[i * 3 + 2] = p[2];
+        }
+      }
+    }
+
     if (vertCount === 0 || m.indices.length === 0) return;
 
-    const posArr = new Float32Array(vertCount * 3);
-    const normArr = new Float32Array(vertCount * 3);
-    for (let i = 0; i < vertCount; i++) {
-      const p = m.positions[i];
-      const n = m.normals[i];
-      if (p) {
-        posArr[i * 3] = p[0];
-        posArr[i * 3 + 1] = p[1];
-        posArr[i * 3 + 2] = p[2];
-      }
-      if (n) {
-        normArr[i * 3] = n[0];
-        normArr[i * 3 + 1] = n[1];
-        normArr[i * 3 + 2] = n[2];
-      } else {
-        normArr[i * 3 + 2] = 1;
+    let normArr: Float32Array;
+    if (m.normals instanceof Float32Array) {
+      normArr = m.normals;
+    } else {
+      normArr = new Float32Array(vertCount * 3);
+      for (let i = 0; i < vertCount; i++) {
+        const n = m.normals[i];
+        if (n) {
+          normArr[i * 3] = n[0];
+          normArr[i * 3 + 1] = n[1];
+          normArr[i * 3 + 2] = n[2];
+        } else {
+          normArr[i * 3 + 2] = 1;
+        }
       }
     }
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
-    geometry.setIndex(
-      vertCount > 65535
-        ? new THREE.Uint32BufferAttribute(m.indices, 1)
-        : new THREE.Uint16BufferAttribute(m.indices, 1),
-    );
+    if (m.indices instanceof Uint32Array) {
+      geometry.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    } else {
+      geometry.setIndex(
+        vertCount > 65535
+          ? new THREE.Uint32BufferAttribute(m.indices, 1)
+          : new THREE.Uint16BufferAttribute(m.indices, 1),
+      );
+    }
     geometry.computeBoundingSphere();
 
     const isSpace = m.entityType === 'Space';
@@ -779,8 +876,52 @@ export class BimViewport {
     }
   };
 
+  private computePointPick(
+    clientX: number,
+    clientY: number,
+    zPlane: number | undefined,
+  ): Point3 | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.activeCamera);
+
+    if (zPlane === undefined) {
+      const pickables: THREE.Object3D[] = [
+        this.meshesGroup,
+        this.instancesGroup,
+      ];
+      if (this.spacesGroup.visible) pickables.push(this.spacesGroup);
+      const hits = this.raycaster.intersectObjects(pickables, true);
+      const hit = hits[0];
+      if (hit) {
+        return [hit.point.x, hit.point.y, hit.point.z];
+      }
+    }
+
+    const planeZ = zPlane ?? 0;
+    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ);
+    const hitPt = new THREE.Vector3();
+    const intersected = this.raycaster.ray.intersectPlane(plane, hitPt);
+    return intersected ? [hitPt.x, hitPt.y, hitPt.z] : null;
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
     this.pointerDownPos.set(e.clientX, e.clientY);
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.activePick?.kind !== 'point' || !this.activePick.onHover) return;
+    const pt = this.computePointPick(
+      e.clientX,
+      e.clientY,
+      this.activePick.zPlane,
+    );
+    if (pt) {
+      this.activePick.onHover(pt);
+    }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -789,28 +930,22 @@ export class BimViewport {
     const dy = e.clientY - this.pointerDownPos.y;
     if (dx * dx + dy * dy > 25) return; // drag, not click
 
+    if (this.activePick?.kind === 'point') {
+      const pending = this.activePick;
+      this.activePick = null;
+      this.renderer.domElement.style.cursor = '';
+      pending.resolve(
+        this.computePointPick(e.clientX, e.clientY, pending.zPlane),
+      );
+      return;
+    }
+
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(ndc, this.activeCamera);
-
-    if (this.activePick?.kind === 'point') {
-      const pending = this.activePick;
-      this.activePick = null;
-      this.renderer.domElement.style.cursor = '';
-      const plane = new THREE.Plane(
-        new THREE.Vector3(0, 0, 1),
-        -pending.zPlane,
-      );
-      const hitPt = new THREE.Vector3();
-      const intersected = this.raycaster.ray.intersectPlane(plane, hitPt);
-      pending.resolve(
-        intersected ? [hitPt.x, hitPt.y, hitPt.z] : null,
-      );
-      return;
-    }
 
     const pickables: THREE.Object3D[] = [
       this.meshesGroup,

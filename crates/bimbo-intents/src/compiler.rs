@@ -5573,6 +5573,383 @@ fn execute_intent(
             Ok(None)
         }
 
+        Intent::MoveEntity {
+            entity_id,
+            delta,
+            stretch_connected,
+        } => {
+            if !delta.iter().all(|v| v.is_finite()) {
+                return Err(IntentError::InvalidInput {
+                    message: "moveEntity delta must have finite coordinates".into(),
+                });
+            }
+            let resolved_id = resolve_ref(entity_id, &ctx.ref_map)?;
+            let existing = ctx
+                .working
+                .entities
+                .get(&resolved_id)
+                .map(|a| a.as_ref().clone())
+                .ok_or_else(|| IntentError::EntityNotFound {
+                    id: resolved_id.clone(),
+                })?;
+
+            let delta = *delta;
+            let mut connected_walls: Vec<WallEntity> = Vec::new();
+            let updated = match existing {
+                Entity::Wall(mut w) => {
+                    let orig_start = w.curve.start();
+                    let orig_end = w.curve.end();
+                    let parent_id = w.parent.clone();
+                    w.curve = xform_curve2(&w.curve, delta, 0.0);
+                    w.base_offset += delta[2];
+
+                    if *stretch_connected && parent_id.is_some() {
+                        const CONNECT_TOL_M: f64 = 1e-3;
+                        for (sid, sent) in &ctx.working.entities {
+                            if sid == &resolved_id {
+                                continue;
+                            }
+                            if let Entity::Wall(sib) = sent.as_ref() {
+                                if sib.parent != parent_id {
+                                    continue;
+                                }
+                                let s0 = sib.curve.start();
+                                let e0 = sib.curve.end();
+                                let move_start = dist2(s0, orig_start) <= CONNECT_TOL_M
+                                    || dist2(s0, orig_end) <= CONNECT_TOL_M;
+                                let move_end = dist2(e0, orig_start) <= CONNECT_TOL_M
+                                    || dist2(e0, orig_end) <= CONNECT_TOL_M;
+                                if move_start || move_end {
+                                    let new_start = if move_start {
+                                        [s0[0] + delta[0], s0[1] + delta[1]]
+                                    } else {
+                                        s0
+                                    };
+                                    let new_end = if move_end {
+                                        [e0[0] + delta[0], e0[1] + delta[1]]
+                                    } else {
+                                        e0
+                                    };
+                                    let mut updated_sib = sib.clone();
+                                    updated_sib.curve = match sib.curve {
+                                        Curve2::Line { .. } => Curve2::Line {
+                                            start: new_start,
+                                            end: new_end,
+                                        },
+                                        Curve2::Arc { bulge, .. } => Curve2::Arc {
+                                            start: new_start,
+                                            end: new_end,
+                                            bulge,
+                                        },
+                                    };
+                                    connected_walls.push(updated_sib);
+                                }
+                            }
+                        }
+                    }
+                    Entity::Wall(w)
+                }
+                Entity::CurtainWall(mut cw) => {
+                    cw.curve = xform_curve2(&cw.curve, delta, 0.0);
+                    cw.base_offset += delta[2];
+                    Entity::CurtainWall(cw)
+                }
+                Entity::Column(mut c) => {
+                    c.base = xform_pt2(c.base, delta, 0.0);
+                    c.base_offset += delta[2];
+                    Entity::Column(c)
+                }
+                Entity::Member(mut m) => {
+                    m.curve = xform_curve3(&m.curve, delta, 0.0);
+                    Entity::Member(m)
+                }
+                Entity::Slab(mut s) => {
+                    s.geometry = xform_region2(&s.geometry, delta, 0.0);
+                    s.elevation_offset += delta[2];
+                    if let Some(slope) = &mut s.slope {
+                        slope.origin = xform_pt2(slope.origin, delta, 0.0);
+                    }
+                    Entity::Slab(s)
+                }
+                Entity::Space(mut sp) => {
+                    sp.geometry = xform_region2(&sp.geometry, delta, 0.0);
+                    sp.base_offset += delta[2];
+                    Entity::Space(sp)
+                }
+                Entity::Roof(mut r) => {
+                    r.elevation_offset += delta[2];
+                    r.form = match r.form {
+                        RoofForm::Footprint {
+                            geometry,
+                            default_slope_rad,
+                            default_overhang,
+                            edge_overrides,
+                        } => RoofForm::Footprint {
+                            geometry: xform_region2(&geometry, delta, 0.0),
+                            default_slope_rad,
+                            default_overhang,
+                            edge_overrides,
+                        },
+                        RoofForm::Facets { mut planes } => {
+                            for facet in &mut planes {
+                                for v in &mut facet.vertices {
+                                    *v = xform_pt3(*v, delta, 0.0);
+                                }
+                            }
+                            RoofForm::Facets { planes }
+                        }
+                        RoofForm::Freeform { shape } => RoofForm::Freeform {
+                            shape: shift_shape_asset_xy(shape, delta),
+                        },
+                    };
+                    Entity::Roof(r)
+                }
+                Entity::Stair(mut st) => {
+                    st.base_offset += delta[2];
+                    for part in &mut st.parts {
+                        match part {
+                            StairPart::Flight {
+                                path,
+                                start_z,
+                                end_z,
+                                ..
+                            } => {
+                                *path = xform_curve2(path, delta, 0.0);
+                                *start_z += delta[2];
+                                *end_z += delta[2];
+                            }
+                            StairPart::Landing {
+                                geometry,
+                                elevation_z,
+                                ..
+                            } => {
+                                *geometry = xform_region2(geometry, delta, 0.0);
+                                *elevation_z += delta[2];
+                            }
+                        }
+                    }
+                    Entity::Stair(st)
+                }
+                Entity::Ramp(mut rp) => {
+                    rp.base_offset += delta[2];
+                    for part in &mut rp.parts {
+                        match part {
+                            RampPart::Run {
+                                path,
+                                start_z,
+                                end_z,
+                                ..
+                            } => {
+                                *path = xform_curve2(path, delta, 0.0);
+                                *start_z += delta[2];
+                                *end_z += delta[2];
+                            }
+                            RampPart::Landing {
+                                geometry,
+                                elevation_z,
+                            } => {
+                                *geometry = xform_region2(geometry, delta, 0.0);
+                                *elevation_z += delta[2];
+                            }
+                        }
+                    }
+                    Entity::Ramp(rp)
+                }
+                Entity::Railing(mut rl) => match rl.source {
+                    RailingSource::Path { mut curves } => {
+                        for c in &mut curves {
+                            *c = xform_curve3(c, delta, 0.0);
+                        }
+                        rl.source = RailingSource::Path { curves };
+                        Entity::Railing(rl)
+                    }
+                    RailingSource::Hosted { .. } => {
+                        return Err(IntentError::InvalidInput {
+                            message: "cannot move hosted Railing directly; move its host instead"
+                                .into(),
+                        });
+                    }
+                },
+                Entity::Shaft(mut sh) => {
+                    sh.geometry = xform_region2(&sh.geometry, delta, 0.0);
+                    sh.base_offset += delta[2];
+                    sh.top_offset += delta[2];
+                    Entity::Shaft(sh)
+                }
+                Entity::Footing(mut ft) => {
+                    ft.elevation_offset += delta[2];
+                    ft.geometry = match ft.geometry {
+                        FootingGeometry::Point {
+                            at,
+                            rotation_z,
+                            depth,
+                        } => FootingGeometry::Point {
+                            at: xform_pt2(at, delta, 0.0),
+                            rotation_z,
+                            depth,
+                        },
+                        FootingGeometry::Strip { curve, depth } => FootingGeometry::Strip {
+                            curve: xform_curve2(&curve, delta, 0.0),
+                            depth,
+                        },
+                        FootingGeometry::Polygon { region } => FootingGeometry::Polygon {
+                            region: xform_region2(&region, delta, 0.0),
+                        },
+                    };
+                    Entity::Footing(ft)
+                }
+                Entity::Mass(mut ms) => {
+                    ms.form = match ms.form {
+                        MassForm::Extruded {
+                            base,
+                            base_offset,
+                            height,
+                        } => MassForm::Extruded {
+                            base: xform_region2(&base, delta, 0.0),
+                            base_offset: base_offset + delta[2],
+                            height,
+                        },
+                        MassForm::Lofted {
+                            base,
+                            top,
+                            base_offset,
+                            height,
+                        } => MassForm::Lofted {
+                            base: xform_poly2(&base, delta, 0.0),
+                            top: xform_poly2(&top, delta, 0.0),
+                            base_offset: base_offset + delta[2],
+                            height,
+                        },
+                        MassForm::Freeform {
+                            shape,
+                            mut placement,
+                        } => {
+                            placement.position = xform_pt3(placement.position, delta, 0.0);
+                            MassForm::Freeform { shape, placement }
+                        }
+                    };
+                    Entity::Mass(ms)
+                }
+                Entity::FamilyInstance(mut fi) => match fi.placement {
+                    HostPlacement::Free { mut placement } => {
+                        placement.position = xform_pt3(placement.position, delta, 0.0);
+                        fi.placement = HostPlacement::Free { placement };
+                        Entity::FamilyInstance(fi)
+                    }
+                    _ => {
+                        return Err(IntentError::InvalidInput {
+                            message: "moveEntity only supports FamilyInstance with Free placement"
+                                .into(),
+                        });
+                    }
+                },
+                Entity::MepNode(mut node) => {
+                    node.position = xform_pt3(node.position, delta, 0.0);
+                    Entity::MepNode(node)
+                }
+                Entity::Section(mut sec) => {
+                    sec.placement.position = xform_pt3(sec.placement.position, delta, 0.0);
+                    Entity::Section(sec)
+                }
+                Entity::Building(mut bldg) => {
+                    bldg.placement.position = xform_pt3(bldg.placement.position, delta, 0.0);
+                    Entity::Building(bldg)
+                }
+                other => {
+                    return Err(IntentError::InvalidInput {
+                        message: format!(
+                            "moveEntity does not support entity type {:?}",
+                            other.entity_type()
+                        ),
+                    });
+                }
+            };
+
+            ctx.working.entities.insert(resolved_id, Arc::new(updated));
+            for sib in connected_walls {
+                ctx.working
+                    .entities
+                    .insert(sib.id.clone(), Arc::new(Entity::Wall(sib)));
+            }
+            Ok(None)
+        }
+
+        Intent::PushPullEntity {
+            entity_id,
+            delta_height,
+        } => {
+            if !delta_height.is_finite() {
+                return Err(IntentError::InvalidInput {
+                    message: "pushPullEntity deltaHeight must be finite".into(),
+                });
+            }
+            let resolved_id = resolve_ref(entity_id, &ctx.ref_map)?;
+            let existing = ctx
+                .working
+                .entities
+                .get(&resolved_id)
+                .map(|a| a.as_ref().clone())
+                .ok_or_else(|| IntentError::EntityNotFound {
+                    id: resolved_id.clone(),
+                })?;
+
+            let delta_h = *delta_height;
+            let updated = match existing {
+                Entity::Wall(mut w) => {
+                    adjust_vertical_span(&mut w.span, delta_h);
+                    Entity::Wall(w)
+                }
+                Entity::CurtainWall(mut cw) => {
+                    adjust_vertical_span(&mut cw.span, delta_h);
+                    Entity::CurtainWall(cw)
+                }
+                Entity::Column(mut c) => {
+                    adjust_vertical_span(&mut c.span, delta_h);
+                    Entity::Column(c)
+                }
+                Entity::Stair(mut st) => {
+                    adjust_vertical_span(&mut st.span, delta_h);
+                    Entity::Stair(st)
+                }
+                Entity::Space(mut sp) => {
+                    sp.height += delta_h;
+                    Entity::Space(sp)
+                }
+                Entity::Mass(mut ms) => {
+                    match &mut ms.form {
+                        MassForm::Extruded { height, .. } | MassForm::Lofted { height, .. } => {
+                            *height += delta_h;
+                        }
+                        MassForm::Freeform { .. } => {
+                            return Err(IntentError::InvalidInput {
+                                message: "pushPullEntity does not support Freeform Mass".into(),
+                            });
+                        }
+                    }
+                    Entity::Mass(ms)
+                }
+                Entity::Slab(mut sl) => {
+                    sl.elevation_offset += delta_h;
+                    Entity::Slab(sl)
+                }
+                Entity::Roof(mut rf) => {
+                    rf.elevation_offset += delta_h;
+                    Entity::Roof(rf)
+                }
+                other => {
+                    return Err(IntentError::InvalidInput {
+                        message: format!(
+                            "pushPullEntity does not support entity type {:?}",
+                            other.entity_type()
+                        ),
+                    });
+                }
+            };
+
+            ctx.working.entities.insert(resolved_id, Arc::new(updated));
+            Ok(None)
+        }
+
         Intent::DeleteEntity { id, cascade } => {
             let resolved_id = resolve_ref(id, &ctx.ref_map)?;
             let target = ctx
@@ -6491,6 +6868,69 @@ fn xform_region2(r: &Region2, offset: Point3, rot_z: f64) -> Region2 {
                 .map(|h| h.iter().map(|c| xform_curve2(c, offset, rot_z)).collect())
                 .collect(),
         }),
+    }
+}
+
+fn adjust_vertical_span(span: &mut VerticalSpan, delta_height: f64) {
+    match span {
+        VerticalSpan::Fixed { height } => *height += delta_height,
+        VerticalSpan::ToStorey { top_offset, .. } => *top_offset += delta_height,
+    }
+}
+
+fn shift_shape_asset_xy(shape: ShapeAsset, delta: Point3) -> ShapeAsset {
+    let xy_only = [delta[0], delta[1], 0.0];
+    match shape {
+        ShapeAsset::Primitives { items } => ShapeAsset::Primitives {
+            items: items
+                .into_iter()
+                .map(|item| match item {
+                    SolidPrim::Box {
+                        min,
+                        max,
+                        material_id,
+                    } => SolidPrim::Box {
+                        min: xform_pt3(min, xy_only, 0.0),
+                        max: xform_pt3(max, xy_only, 0.0),
+                        material_id,
+                    },
+                    SolidPrim::Cylinder {
+                        base,
+                        radius,
+                        height,
+                        axis,
+                        material_id,
+                    } => SolidPrim::Cylinder {
+                        base: xform_pt3(base, xy_only, 0.0),
+                        radius,
+                        height,
+                        axis,
+                        material_id,
+                    },
+                    SolidPrim::Sphere {
+                        center,
+                        radius,
+                        material_id,
+                    } => SolidPrim::Sphere {
+                        center: xform_pt3(center, xy_only, 0.0),
+                        radius,
+                        material_id,
+                    },
+                    SolidPrim::Extrude {
+                        region,
+                        z_min,
+                        z_max,
+                        material_id,
+                    } => SolidPrim::Extrude {
+                        region: xform_region2(&region, xy_only, 0.0),
+                        z_min,
+                        z_max,
+                        material_id,
+                    },
+                })
+                .collect(),
+        },
+        other => other,
     }
 }
 

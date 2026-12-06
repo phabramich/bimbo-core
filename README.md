@@ -45,8 +45,10 @@ docs/
     ├── 01-thin-viewer.md            # Epoch 1 (clients/viewer, Three.js live 3D viewer)
     ├── 02-ar-kr-core.md             # Epoch 2 / Tier 1 (v0.2.0, 25 entities) — done
     ├── 03-families-assets.md        # Epoch 3 / Tier 2 (v0.3.0, 27 entities) — done
-    ├── 04-mep-graph.md              # Epoch 4 / Tier 3 (v0.4.0, 30 entities) — done
-    └── 05-site-massing-lifecycle.md # Epoch 5 / Tier 4 (v0.5.0, 38 entities) — done
+    ├── 04-mep-graph.md                          # Epoch 4 / Tier 3 (v0.4.0, 30 entities) — done
+    ├── 05-site-massing-lifecycle.md             # Epoch 5 / Tier 4 (v0.5.0, 38 entities) — done
+    ├── 06-interop-and-sdk.md                    # Epoch 6 (glTF, IFC 4.3, bimbo schema, SDK) — done
+    └── 07-sketchup-tools-and-binary-render.md   # Epoch 7 (8 SketchUp tools + BMBP binary) — done
 ```
 
 ## Prerequisites

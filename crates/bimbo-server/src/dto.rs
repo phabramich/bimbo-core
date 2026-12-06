@@ -141,6 +141,7 @@ pub struct MissingAssetsResponse {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPlanQuery {
+    #[serde(alias = "storeyId")]
     pub storey_ids: Option<String>,
     pub spaces: Option<bool>,
     pub openings: Option<bool>,

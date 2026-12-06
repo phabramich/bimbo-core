@@ -1,5 +1,6 @@
 //! Disposable one-way projection (`BIM -> RenderPlan`) producing 3D meshes and 2D SVG floorplans.
 
+pub mod binary;
 pub mod glb;
 pub mod ifc;
 pub mod mesh;
@@ -7,6 +8,9 @@ mod poly2d;
 pub mod svg;
 pub mod types;
 
+pub use binary::{
+    decode_render_plan_binary, encode_render_plan_binary, encode_render_plan_binary_for_doc,
+};
 pub use glb::export_render_plan_to_glb;
 pub use ifc::export_model_to_ifc43;
 pub use mesh::build_render_plan;

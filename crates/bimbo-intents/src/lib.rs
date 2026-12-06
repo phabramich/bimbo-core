@@ -3196,9 +3196,9 @@ mod tests {
                         id: None,
                         parent_id: Some("bldg:1".into()),
                         name: "Overlapping Solid Mass".into(),
-                        operation: MassOperation::Solid,
-                        usage: MassUsage::Other,
-                        form: MassForm::Extruded {
+                        operation: bimbo_schema::MassOperation::Solid,
+                        usage: bimbo_schema::MassUsage::Other,
+                        form: bimbo_schema::MassForm::Extruded {
                             base: rect_region(1.0, 1.0, 3.0, 3.0),
                             base_offset: 0.0,
                             height: 2.0,
@@ -3248,5 +3248,463 @@ mod tests {
             codes.contains(&"EXCAVATION_OUTSIDE_TERRAIN"),
             "codes: {codes:?}"
         );
+    }
+
+    #[test]
+    fn move_entity_stretches_connected_room_walls_atomically() {
+        let mut model = empty_model();
+        let mut gen = SequentialIdGenerator::new();
+        let setup = Intent::Batch {
+            items: vec![
+                BatchItem {
+                    as_ref: Some("$mat".into()),
+                    intent: Box::new(Intent::CreateMaterial {
+                        id: None,
+                        name: "Concrete".into(),
+                        category: MaterialCategory::Concrete,
+                        color: "#bfbfbf".into(),
+                        opacity: 1.0,
+                        density_kg_m3: None,
+                        thermal_conductivity_wmk: None,
+                        fire_class: None,
+                        strength_grade: None,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$wt".into()),
+                    intent: Box::new(Intent::CreateAssemblyType {
+                        id: None,
+                        name: "Wall 200".into(),
+                        usage: AssemblyUsage::Wall,
+                        layers: vec![MaterialLayer {
+                            material_id: "$mat".into(),
+                            thickness: 0.2,
+                            role: LayerRole::Structure,
+                        }],
+                        fire_rating: None,
+                        acoustic_rw_db: None,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$bldg".into()),
+                    intent: Box::new(Intent::CreateBuilding {
+                        id: None,
+                        name: "B1".into(),
+                        placement: Placement2::default(),
+                        kind: BuildingKind::Residential,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$st".into()),
+                    intent: Box::new(Intent::CreateStorey {
+                        id: None,
+                        parent_id: None,
+                        building_id: Some("$bldg".into()),
+                        section_id: None,
+                        name: "L1".into(),
+                        elevation: 0.0,
+                        height: 3.0,
+                        kind: StoreyKind::Ground,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_south".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$st".into(),
+                        type_id: "$wt".into(),
+                        name: "South".into(),
+                        curve: None,
+                        start: Some([0.0, 0.0]),
+                        end: Some([4.0, 0.0]),
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(3.0),
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_east".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$st".into(),
+                        type_id: "$wt".into(),
+                        name: "East".into(),
+                        curve: None,
+                        start: Some([4.0, 0.0]),
+                        end: Some([4.0, 3.0]),
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(3.0),
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_north".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$st".into(),
+                        type_id: "$wt".into(),
+                        name: "North".into(),
+                        curve: None,
+                        start: Some([4.0, 3.0]),
+                        end: Some([0.0, 3.0]),
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(3.0),
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_west".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$st".into(),
+                        type_id: "$wt".into(),
+                        name: "West".into(),
+                        curve: None,
+                        start: Some([0.0, 3.0]),
+                        end: Some([0.0, 0.0]),
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(3.0),
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+            ],
+        };
+
+        let c_setup = compile_intent(&model, &setup, "setup", &mut gen).unwrap();
+        model = apply_compiled(&model, &c_setup);
+        let north_id = c_setup.ref_map["$w_north"].clone();
+        let east_id = c_setup.ref_map["$w_east"].clone();
+        let west_id = c_setup.ref_map["$w_west"].clone();
+        let south_id = c_setup.ref_map["$w_south"].clone();
+
+        // Move North wall +2.0m in +Y with stretch_connected: true
+        let move_north = compile_intent(
+            &model,
+            &Intent::MoveEntity {
+                entity_id: north_id.clone(),
+                delta: [0.0, 2.0, 0.0],
+                stretch_connected: true,
+            },
+            "move-north",
+            &mut gen,
+        )
+        .unwrap();
+        assert_eq!(move_north.updated_ids.len(), 3);
+        assert!(move_north.updated_ids.contains(&north_id));
+        assert!(move_north.updated_ids.contains(&east_id));
+        assert!(move_north.updated_ids.contains(&west_id));
+        assert!(!move_north.updated_ids.contains(&south_id));
+
+        model = apply_compiled(&model, &move_north);
+        let Entity::Wall(wn) = model.entities[&north_id].as_ref() else {
+            panic!("expected Wall");
+        };
+        assert_eq!(wn.curve.start(), [4.0, 5.0]);
+        assert_eq!(wn.curve.end(), [0.0, 5.0]);
+
+        let Entity::Wall(we) = model.entities[&east_id].as_ref() else {
+            panic!("expected Wall");
+        };
+        assert_eq!(we.curve.start(), [4.0, 0.0]);
+        assert_eq!(we.curve.end(), [4.0, 5.0]);
+
+        let Entity::Wall(ww) = model.entities[&west_id].as_ref() else {
+            panic!("expected Wall");
+        };
+        assert_eq!(ww.curve.start(), [0.0, 5.0]);
+        assert_eq!(ww.curve.end(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn push_pull_entity_updates_heights_and_resolves_refs() {
+        let mut model = empty_model();
+        let mut gen = SequentialIdGenerator::new();
+        let setup = Intent::Batch {
+            items: vec![
+                BatchItem {
+                    as_ref: Some("$mat".into()),
+                    intent: Box::new(Intent::CreateMaterial {
+                        id: None,
+                        name: "Concrete".into(),
+                        category: MaterialCategory::Concrete,
+                        color: "#bfbfbf".into(),
+                        opacity: 1.0,
+                        density_kg_m3: None,
+                        thermal_conductivity_wmk: None,
+                        fire_class: None,
+                        strength_grade: None,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$wt".into()),
+                    intent: Box::new(Intent::CreateAssemblyType {
+                        id: None,
+                        name: "Wall 200".into(),
+                        usage: AssemblyUsage::Wall,
+                        layers: vec![MaterialLayer {
+                            material_id: "$mat".into(),
+                            thickness: 0.2,
+                            role: LayerRole::Structure,
+                        }],
+                        fire_rating: None,
+                        acoustic_rw_db: None,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$pt".into()),
+                    intent: Box::new(Intent::CreateProfileType {
+                        id: None,
+                        name: "Col 300".into(),
+                        usage: ProfileUsage::Structural,
+                        profile: Profile2::Rect {
+                            width: 0.3,
+                            height: 0.3,
+                        },
+                        material_id: "$mat".into(),
+                        roughness_m: None,
+                        insulation_material_id: None,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$bldg".into()),
+                    intent: Box::new(Intent::CreateBuilding {
+                        id: None,
+                        name: "B1".into(),
+                        placement: Placement2::default(),
+                        kind: BuildingKind::Residential,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$s1".into()),
+                    intent: Box::new(Intent::CreateStorey {
+                        id: None,
+                        parent_id: None,
+                        building_id: Some("$bldg".into()),
+                        section_id: None,
+                        name: "L1".into(),
+                        elevation: 0.0,
+                        height: 3.0,
+                        kind: StoreyKind::Ground,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$s2".into()),
+                    intent: Box::new(Intent::CreateStorey {
+                        id: None,
+                        parent_id: None,
+                        building_id: Some("$bldg".into()),
+                        section_id: None,
+                        name: "L2".into(),
+                        elevation: 3.0,
+                        height: 3.0,
+                        kind: StoreyKind::Typical,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_fixed".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$s1".into(),
+                        type_id: "$wt".into(),
+                        name: "Fixed Wall".into(),
+                        curve: None,
+                        start: Some([0.0, 0.0]),
+                        end: Some([4.0, 0.0]),
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(2.5),
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$w_tostorey".into()),
+                    intent: Box::new(Intent::CreateWall {
+                        id: None,
+                        storey_id: "$s1".into(),
+                        type_id: "$wt".into(),
+                        name: "ToStorey Wall".into(),
+                        curve: None,
+                        start: Some([0.0, 2.0]),
+                        end: Some([4.0, 2.0]),
+                        base_offset: 0.0,
+                        span: Some(VerticalSpan::ToStorey {
+                            top_storey_id: "$s2".into(),
+                            top_offset: 0.0,
+                        }),
+                        height: None,
+                        alignment: WallAlignment::Center,
+                        structural: false,
+                        room_bounding: true,
+                        join_policy: JoinPolicy::Auto,
+                        slant_rad: 0.0,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$col".into()),
+                    intent: Box::new(Intent::CreateColumn {
+                        id: None,
+                        storey_id: "$s1".into(),
+                        type_id: "$pt".into(),
+                        name: "Col 1".into(),
+                        base: [2.0, 1.0],
+                        top_delta: None,
+                        rotation_z: 0.0,
+                        base_offset: 0.0,
+                        span: None,
+                        height: Some(3.0),
+                        structural: true,
+                        room_bounding: true,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$space".into()),
+                    intent: Box::new(Intent::CreateSpace {
+                        id: None,
+                        storey_id: "$s1".into(),
+                        name: "Room".into(),
+                        function: SpaceFunction::Living,
+                        number: None,
+                        geometry: rect_region(0.0, 0.0, 4.0, 2.0),
+                        base_offset: 0.0,
+                        height: Some(2.8),
+                        unheated: false,
+                        meta: None,
+                    }),
+                },
+                BatchItem {
+                    as_ref: Some("$mass".into()),
+                    intent: Box::new(Intent::CreateMass {
+                        id: None,
+                        parent_id: Some("$bldg".into()),
+                        name: "Tower".into(),
+                        operation: bimbo_schema::MassOperation::Solid,
+                        usage: bimbo_schema::MassUsage::Other,
+                        form: bimbo_schema::MassForm::Extruded {
+                            base: rect_region(10.0, 0.0, 15.0, 5.0),
+                            base_offset: 0.0,
+                            height: 12.0,
+                        },
+                        nominal_depth: None,
+                        meta: None,
+                    }),
+                },
+                // Also verify $ref resolution on PushPullEntity & MoveEntity inside a batch
+                BatchItem {
+                    as_ref: None,
+                    intent: Box::new(Intent::PushPullEntity {
+                        entity_id: "$w_fixed".into(),
+                        delta_height: 0.5,
+                    }),
+                },
+                BatchItem {
+                    as_ref: None,
+                    intent: Box::new(Intent::PushPullEntity {
+                        entity_id: "$w_tostorey".into(),
+                        delta_height: 0.25,
+                    }),
+                },
+                BatchItem {
+                    as_ref: None,
+                    intent: Box::new(Intent::PushPullEntity {
+                        entity_id: "$col".into(),
+                        delta_height: -0.5,
+                    }),
+                },
+                BatchItem {
+                    as_ref: None,
+                    intent: Box::new(Intent::PushPullEntity {
+                        entity_id: "$space".into(),
+                        delta_height: 0.2,
+                    }),
+                },
+                BatchItem {
+                    as_ref: None,
+                    intent: Box::new(Intent::PushPullEntity {
+                        entity_id: "$mass".into(),
+                        delta_height: 3.0,
+                    }),
+                },
+            ],
+        };
+
+        let compiled = compile_intent(&model, &setup, "pp-all", &mut gen).unwrap();
+        model = apply_compiled(&model, &compiled);
+
+        let Entity::Wall(wf) = model.entities[&compiled.ref_map["$w_fixed"]].as_ref() else {
+            panic!("expected Wall");
+        };
+        assert_eq!(wf.span, VerticalSpan::Fixed { height: 3.0 });
+
+        let Entity::Wall(wt) = model.entities[&compiled.ref_map["$w_tostorey"]].as_ref() else {
+            panic!("expected Wall");
+        };
+        assert_eq!(
+            wt.span,
+            VerticalSpan::ToStorey {
+                top_storey_id: compiled.ref_map["$s2"].clone(),
+                top_offset: 0.25,
+            }
+        );
+
+        let Entity::Column(col) = model.entities[&compiled.ref_map["$col"]].as_ref() else {
+            panic!("expected Column");
+        };
+        assert_eq!(col.span, VerticalSpan::Fixed { height: 2.5 });
+
+        let Entity::Space(sp) = model.entities[&compiled.ref_map["$space"]].as_ref() else {
+            panic!("expected Space");
+        };
+        assert!((sp.height - 3.0).abs() < 1e-9);
+
+        let Entity::Mass(ms) = model.entities[&compiled.ref_map["$mass"]].as_ref() else {
+            panic!("expected Mass");
+        };
+        match &ms.form {
+            bimbo_schema::MassForm::Extruded { height, .. } => {
+                assert!((*height - 15.0).abs() < 1e-9);
+            }
+            _ => panic!("expected Extruded mass"),
+        }
     }
 }
