@@ -36,14 +36,17 @@ crates/
 ├── bimbo-mcp/           # Layer 4: stdio JSON-RPC 2.0 MCP server (local SQLite or --server HTTP)
 └── bimbo-cli/           # Single standalone binary: `bimbo`
 docs/
+├── VISION.md                        # BIM-as-OS concept: rock-solid core + vibe-coded tools
 ├── SPEC.md                          # Canonical full BIM specification (38 entities, v0.1 -> v1.0)
 ├── ROADMAP.md                       # Vertical epochs 0 -> 6
+├── journal/                         # Lightweight lab journal (decisions, progress, checks)
 └── epochs/
     ├── 00-foundation.md             # Epoch 0 (v0.1.0, 11 entities) — done
-    ├── 02-ar-kr-core.md             # Epoch 2 / Tier 1 (v0.2.0, 25 entities)
-    ├── 03-families-assets.md        # Epoch 3 / Tier 2 (v0.3.0, 27 entities)
-    ├── 04-mep-graph.md              # Epoch 4 / Tier 3 (v0.4.0, 30 entities)
-    └── 05-site-massing-lifecycle.md # Epoch 5 / Tier 4 (v0.5.0, 38 entities)
+    ├── 01-thin-viewer.md            # Epoch 1 (clients/viewer, Three.js live 3D viewer)
+    ├── 02-ar-kr-core.md             # Epoch 2 / Tier 1 (v0.2.0, 25 entities) — done
+    ├── 03-families-assets.md        # Epoch 3 / Tier 2 (v0.3.0, 27 entities) — done
+    ├── 04-mep-graph.md              # Epoch 4 / Tier 3 (v0.4.0, 30 entities) — done
+    └── 05-site-massing-lifecycle.md # Epoch 5 / Tier 4 (v0.5.0, 38 entities) — done
 ```
 
 ## Prerequisites

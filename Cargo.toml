@@ -35,7 +35,7 @@ uuid = { version = "1", features = ["v4"] }
 earcutr = "0.4"
 axum = { version = "0.8", features = ["ws"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "signal", "time"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.6", features = ["cors", "fs"] }
 futures-util = "0.3"
 ureq = { version = "2", features = ["json"] }
 clap = { version = "4", features = ["derive"] }

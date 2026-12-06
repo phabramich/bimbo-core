@@ -20,8 +20,8 @@ use bimbo_schema::{
     EntityType, MepDomain, MigrationError, PatchTransaction,
 };
 use bimbo_server::{
-    serve_with_shutdown, CheckResponse, CommitIntentResponse, CompiledIntentSummary,
-    SchemaBundleResponse,
+    serve_with_viewer, CheckResponse, CommitIntentResponse, CompiledIntentSummary,
+    SchemaBundleResponse, ServerConfig,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -290,6 +290,9 @@ enum Commands {
         /// Bind TCP port
         #[arg(long, default_value_t = 7331)]
         port: u16,
+        /// Optional static directory for the read-only 3D web viewer
+        #[arg(long, value_name = "PATH")]
+        viewer_dir: Option<PathBuf>,
     },
     /// Start stdio JSON-RPC 2.0 MCP server
     Mcp {
@@ -750,15 +753,24 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             bimbo_mcp::run_stdio(backend)?;
             Ok(EXIT_OK)
         }
-        Commands::Serve { host, port } => {
+        Commands::Serve {
+            host,
+            port,
+            viewer_dir,
+        } => {
             let engine = Arc::new(BimEngine::open_sqlite(&db_path)?);
             let addr = SocketAddr::new(host, port);
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
             rt.block_on(async move {
-                info!(%addr, db = %db_path.display(), "starting bimbo server");
-                serve_with_shutdown(engine, addr, async {
+                info!(
+                    %addr,
+                    db = %db_path.display(),
+                    viewer_dir = ?viewer_dir,
+                    "starting bimbo server"
+                );
+                serve_with_viewer(engine, addr, ServerConfig { viewer_dir }, async {
                     if let Err(err) = tokio::signal::ctrl_c().await {
                         error!(%err, "failed to listen for ctrl-c signal");
                     } else {

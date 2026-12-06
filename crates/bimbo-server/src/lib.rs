@@ -6,15 +6,19 @@ pub mod ws;
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{get, post, put};
-use axum::Router;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::{any, get, post, put};
+use axum::{Json, Router};
 use bimbo_engine::{BimEngine, MAX_ASSET_BYTES};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
+use tower_http::services::ServeDir;
 
 pub use dto::{
     ApiErrorBody, AssetUploadQuery, CheckResponse, CommitIntentRequest, CommitIntentResponse,
@@ -56,12 +60,33 @@ impl ServerState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ServerConfig {
+    pub viewer_dir: Option<PathBuf>,
+}
+
+async fn api_not_found() -> impl IntoResponse {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ApiErrorBody {
+            code: "NOT_FOUND".to_owned(),
+            message: "API endpoint not found".to_owned(),
+            errors: Vec::new(),
+            details: None,
+        }),
+    )
+}
+
 pub fn build_router(engine: Arc<BimEngine>) -> Router {
     build_router_with_state(ServerState::new(engine))
 }
 
 pub fn build_router_with_state(state: ServerState) -> Router {
-    Router::new()
+    build_router_with_viewer(state, None)
+}
+
+pub fn build_router_with_viewer(state: ServerState, viewer_dir: Option<PathBuf>) -> Router {
+    let router = Router::new()
         .route("/health", get(routes::health))
         .route("/api/v1/schema", get(routes::get_schema))
         .route(
@@ -144,8 +169,16 @@ pub fn build_router_with_state(state: ServerState) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_ASSET_BYTES)),
         )
         .route("/ws", get(ws::ws_handler))
-        .layer(CorsLayer::permissive())
-        .with_state(state)
+        .route("/api", any(api_not_found))
+        .route("/api/{*path}", any(api_not_found));
+
+    let router = if let Some(dir) = viewer_dir {
+        router.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true))
+    } else {
+        router
+    };
+
+    router.layer(CorsLayer::permissive()).with_state(state)
 }
 
 pub async fn serve(engine: Arc<BimEngine>, addr: SocketAddr) -> Result<(), ServerError> {
@@ -160,10 +193,22 @@ pub async fn serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    serve_with_viewer(engine, addr, ServerConfig::default(), shutdown).await
+}
+
+pub async fn serve_with_viewer<F>(
+    engine: Arc<BimEngine>,
+    addr: SocketAddr,
+    config: ServerConfig,
+    shutdown: F,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|source| ServerError::Bind { addr, source })?;
-    let router = build_router(engine);
+    let router = build_router_with_viewer(ServerState::new(engine), config.viewer_dir);
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
         .await?;
@@ -1354,5 +1399,37 @@ mod tests {
             .any(|m| m["entityType"] == "Reinforcement"));
 
         let _ = shutdown.send(());
+    }
+
+    #[tokio::test]
+    async fn static_viewer_serves_index_and_api_404() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_html = "<!doctype html><html><body>bimbo-viewer</body></html>";
+        std::fs::write(dir.path().join("index.html"), index_html).unwrap();
+
+        let engine = Arc::new(BimEngine::in_memory());
+        let state = ServerState::new(engine);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = oneshot::channel::<()>();
+        let router = build_router_with_viewer(state, Some(dir.path().to_path_buf()));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await;
+        });
+
+        let root_resp = http_request(addr, "GET", "/", None).await;
+        assert_eq!(root_resp.status, 200);
+        assert_eq!(root_resp.body, index_html);
+
+        let api_missing = http_request(addr, "GET", "/api/v1/does-not-exist", None).await;
+        assert_eq!(api_missing.status, 404);
+        let err_json: Value = serde_json::from_str(&api_missing.body).unwrap();
+        assert_eq!(err_json["code"], "NOT_FOUND");
+
+        let _ = tx.send(());
     }
 }
