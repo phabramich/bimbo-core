@@ -22,6 +22,7 @@ import {
   type WsConnectionStatus,
 } from './api';
 import { BimViewport, type CameraMode } from './viewport';
+import { createBimboSdk } from './sdk';
 
 interface AppState {
   docs: DocumentSummary[];
@@ -1095,6 +1096,15 @@ function bootstrap(): void {
   });
   ui.svgSpacesCheck.addEventListener('change', () => {
     void loadStoreySvgIntoModal();
+  });
+
+  createBimboSdk({
+    getDocId: () => state.docId,
+    getRevision: () => state.revision,
+    getSelection: () => state.selectedEntityId,
+    select: (entityId) => selectEntity(entityId),
+    refresh: () => refreshActiveDocument(),
+    viewport,
   });
 
   renderToggleChips();

@@ -14,7 +14,8 @@ use bimbo_intents::{
     check_model, compile_intent, intent_json_schema, CompiledIntent, IntentError, UuidIdGenerator,
 };
 use bimbo_render_plan::{
-    build_render_plan, render_storey_svg, RenderError, RenderPlan, RenderPlanOptions, SvgOptions,
+    build_render_plan, export_model_to_ifc43, export_render_plan_to_glb, render_storey_svg,
+    RenderError, RenderPlan, RenderPlanOptions, SvgOptions,
 };
 use bimbo_schema::{
     entity_json_schema, model_json_schema, patch_transaction_json_schema, BimboModel, EntityId,
@@ -24,9 +25,10 @@ use bimbo_schema::{
 use crate::dto::{
     ApiErrorBody, AssetUploadQuery, CheckResponse, ClashesQuery, ClashesResponse,
     CommitIntentRequest, CommitIntentResponse, CommitPatchRequest, CompiledIntentSummary,
-    CreateDocRequest, EntityQueryUrlParams, HealthResponse, ImportDocRequest, ImportQuery,
-    InspectQuery, LogQuery, MissingAssetsResponse, PlanIntentRequest, PutAssetResponse,
-    QuantitiesQuery, RenderPlanQuery, SchemaBundleResponse, SvgQuery, UndoRedoRequest,
+    CreateDocRequest, EntityQueryUrlParams, ExportQuery, HealthResponse, ImportDocRequest,
+    ImportQuery, InspectQuery, LogQuery, MissingAssetsResponse, PlanIntentRequest,
+    PutAssetResponse, QuantitiesQuery, RenderPlanQuery, SchemaBundleResponse, SvgQuery,
+    UndoRedoRequest,
 };
 use crate::ServerState;
 
@@ -137,6 +139,9 @@ impl From<RenderError> for ApiError {
                 "TRIANGULATION_FAILED",
                 msg,
             ),
+            RenderError::ExportFailed(msg) => {
+                Self::new(StatusCode::UNPROCESSABLE_ENTITY, "EXPORT_FAILED", msg)
+            }
         }
     }
 }
@@ -612,4 +617,49 @@ pub async fn get_quantities(
         .engine
         .compute_quantities(&doc_id, query.phase_id.as_deref())?;
     Ok(Json(report))
+}
+
+pub async fn export_glb(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, ApiError> {
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    let opts = RenderPlanOptions {
+        phase_id: query.phase_id,
+        include_rebar: query.include_rebar.unwrap_or(false),
+        include_grid: false,
+        ..RenderPlanOptions::default()
+    };
+    let plan = build_render_plan(&snapshot, &opts);
+    let bytes = export_render_plan_to_glb(&plan)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "model/gltf-binary")],
+        bytes,
+    )
+        .into_response())
+}
+
+pub async fn export_ifc(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, ApiError> {
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    let opts = RenderPlanOptions {
+        phase_id: query.phase_id,
+        include_rebar: query.include_rebar.unwrap_or(false),
+        include_spaces: true,
+        include_grid: false,
+        ..RenderPlanOptions::default()
+    };
+    let plan = build_render_plan(&snapshot, &opts);
+    let step = export_model_to_ifc43(&snapshot, &plan)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/x-step; charset=utf-8")],
+        step,
+    )
+        .into_response())
 }

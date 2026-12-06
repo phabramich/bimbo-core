@@ -152,6 +152,14 @@ pub struct RenderPlanQuery {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportQuery {
+    #[serde(alias = "phase", alias = "asOfPhaseId")]
+    pub phase_id: Option<EntityId>,
+    pub include_rebar: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EntityQueryUrlParams {
     #[serde(alias = "as_of_phase_id")]
     pub as_of_phase_id: Option<EntityId>,

@@ -118,4 +118,8 @@ pub enum RenderError {
     StoreyNotFound(String),
     #[error("triangulation failed: {0}")]
     TriangulationFailed(String),
+    #[error("export failed: {0}")]
+    ExportFailed(String),
 }
+
+pub type RenderPlanError = RenderError;

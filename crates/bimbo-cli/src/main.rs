@@ -14,7 +14,10 @@ use bimbo_intents::{
     UuidIdGenerator,
 };
 use bimbo_mcp::{HttpBackend, LocalBackend, McpBackend};
-use bimbo_render_plan::{build_render_plan, render_storey_svg, RenderPlanOptions, SvgOptions};
+use bimbo_render_plan::{
+    build_render_plan, export_model_to_ifc43, export_render_plan_to_glb, render_storey_svg,
+    RenderPlanOptions, SvgOptions,
+};
 use bimbo_schema::{
     entity_json_schema, migrate_to_current, model_json_schema, patch_transaction_json_schema,
     EntityType, MepDomain, MigrationError, PatchTransaction,
@@ -85,9 +88,12 @@ enum Commands {
         /// Document ID
         doc_id: String,
     },
-    /// Print JSON Schema without touching the database
+    /// Print JSON Schema without touching the database, or write .schema.json files into OUT_DIR
     Schema {
-        /// Schema target to output
+        /// Optional output directory to write model/entity/patch/intent schema files
+        #[arg(value_name = "OUT_DIR")]
+        out_dir: Option<PathBuf>,
+        /// Schema target to output when printing to stdout
         #[arg(long, value_enum, default_value_t = CliSchemaTarget::All)]
         target: CliSchemaTarget,
     },
@@ -98,6 +104,34 @@ enum Commands {
         /// Output file path (writes to stdout if omitted)
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
+    },
+    /// Export 3D RenderPlan as a glTF 2.0 binary (.glb)
+    ExportGlb {
+        /// Document ID
+        doc_id: String,
+        /// Output .glb file path
+        #[arg(value_name = "OUT.glb")]
+        out: PathBuf,
+        /// Filter to entities visible in this Phase ID
+        #[arg(long)]
+        phase: Option<String>,
+        /// Include 3D reinforcement rebar meshes
+        #[arg(long)]
+        include_rebar: bool,
+    },
+    /// Export BIM model and 3D tessellation as an IFC 4.3 STEP (.ifc) file
+    ExportIfc {
+        /// Document ID
+        doc_id: String,
+        /// Output .ifc file path
+        #[arg(value_name = "OUT.ifc")]
+        out: PathBuf,
+        /// Filter to entities visible in this Phase ID
+        #[arg(long)]
+        phase: Option<String>,
+        /// Include 3D reinforcement rebar meshes
+        #[arg(long)]
+        include_rebar: bool,
     },
     /// Validate and import a .bim.json document ('-' reads stdin)
     Import {
@@ -626,7 +660,36 @@ fn emit_commit_result(result: &CommitResult, pretty: bool) -> Result<u8, CliErro
     }
 }
 
-fn handle_schema(target: CliSchemaTarget, pretty: bool) -> Result<u8, CliError> {
+fn handle_schema(
+    out_dir: Option<PathBuf>,
+    target: CliSchemaTarget,
+    pretty: bool,
+) -> Result<u8, CliError> {
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(&dir)?;
+        let files = [
+            ("model.schema.json", model_json_schema()),
+            ("entity.schema.json", entity_json_schema()),
+            ("patch.schema.json", patch_transaction_json_schema()),
+            ("intent.schema.json", intent_json_schema()),
+        ];
+        let mut written = Vec::with_capacity(files.len());
+        for (name, schema_val) in files {
+            let path = dir.join(name);
+            let json_text = serde_json::to_string_pretty(&schema_val)?;
+            fs::write(&path, format!("{json_text}\n"))?;
+            written.push(path.display().to_string());
+        }
+        write_json_stdout!(
+            &json!({
+                "outDir": dir.display().to_string(),
+                "files": written,
+            }),
+            pretty
+        )?;
+        return Ok(EXIT_OK);
+    }
+
     match target {
         CliSchemaTarget::Model => write_json_stdout!(&model_json_schema(), pretty)?,
         CliSchemaTarget::Entity => write_json_stdout!(&entity_json_schema(), pretty)?,
@@ -742,7 +805,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
     let db_path = resolve_db_path(cli.db);
 
     match cli.command {
-        Commands::Schema { target } => handle_schema(target, pretty),
+        Commands::Schema { out_dir, target } => handle_schema(out_dir, target, pretty),
         Commands::Mcp { server } => {
             let backend: Box<dyn McpBackend> = if let Some(url) = server {
                 Box::new(HttpBackend::new(url))
@@ -803,6 +866,67 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             let engine = BimEngine::open_sqlite(&db_path)?;
             let json = engine.export_json(&doc_id, pretty)?;
             write_output_string(out.as_deref(), &json)?;
+            Ok(EXIT_OK)
+        }
+        Commands::ExportGlb {
+            doc_id,
+            out,
+            phase,
+            include_rebar,
+        } => {
+            let engine = BimEngine::open_sqlite(&db_path)?;
+            let snapshot = engine.get_snapshot(&doc_id)?;
+            let opts = RenderPlanOptions {
+                phase_id: phase,
+                include_rebar,
+                include_grid: false,
+                ..RenderPlanOptions::default()
+            };
+            let plan = build_render_plan(&snapshot, &opts);
+            let glb_bytes = export_render_plan_to_glb(&plan)?;
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&out, &glb_bytes)?;
+            write_json_stdout!(
+                &json!({
+                    "docId": doc_id,
+                    "out": out.display().to_string(),
+                    "bytes": glb_bytes.len(),
+                }),
+                pretty
+            )?;
+            Ok(EXIT_OK)
+        }
+        Commands::ExportIfc {
+            doc_id,
+            out,
+            phase,
+            include_rebar,
+        } => {
+            let engine = BimEngine::open_sqlite(&db_path)?;
+            let snapshot = engine.get_snapshot(&doc_id)?;
+            let opts = RenderPlanOptions {
+                phase_id: phase,
+                include_rebar,
+                include_spaces: true,
+                include_grid: false,
+                ..RenderPlanOptions::default()
+            };
+            let plan = build_render_plan(&snapshot, &opts);
+            let step = export_model_to_ifc43(&snapshot, &plan)?;
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&out, step.as_bytes())?;
+            write_json_stdout!(
+                &json!({
+                    "docId": doc_id,
+                    "out": out.display().to_string(),
+                    "bytes": step.len(),
+                }),
+                pretty
+            )?;
             Ok(EXIT_OK)
         }
         Commands::Import { file, id, migrate } => {

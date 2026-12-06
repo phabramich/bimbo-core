@@ -163,6 +163,7 @@ impl BackendError {
                 let code = match err {
                     RenderError::StoreyNotFound(_) => "STOREY_NOT_FOUND",
                     RenderError::TriangulationFailed(_) => "RENDER_ERROR",
+                    RenderError::ExportFailed(_) => "EXPORT_FAILED",
                 };
                 json!({
                     "code": code,

@@ -148,6 +148,10 @@ pub fn build_router_with_viewer(state: ServerState, viewer_dir: Option<PathBuf>)
             get(routes::get_quantities),
         )
         .route("/api/docs/{doc_id}/quantities", get(routes::get_quantities))
+        .route("/api/v1/docs/{doc_id}/export.glb", get(routes::export_glb))
+        .route("/api/docs/{doc_id}/export.glb", get(routes::export_glb))
+        .route("/api/v1/docs/{doc_id}/export.ifc", get(routes::export_ifc))
+        .route("/api/docs/{doc_id}/export.ifc", get(routes::export_ifc))
         .route(
             "/api/v1/assets",
             post(routes::post_asset).layer(DefaultBodyLimit::max(MAX_ASSET_BYTES)),

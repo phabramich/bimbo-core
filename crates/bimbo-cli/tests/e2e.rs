@@ -2125,3 +2125,114 @@ fn cli_full_38_entity_masterplan_to_rebar_e2e() {
     assert!(svg.contains(r#"id="site""#));
     assert!(svg.contains(r#"id="coverings""#));
 }
+
+#[tokio::test]
+async fn cli_schema_dump_and_glb_ifc_export_cli_and_http_e2e() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("interop.db");
+    let db_str = db_path.to_str().unwrap();
+
+    // 1. bimbo schema <out_dir>
+    let schema_dir = tmp.path().join("schemas");
+    let (code, schema_res, _) = run_bimbo_json(&["schema", schema_dir.to_str().unwrap()]);
+    assert_eq!(code, 0);
+    assert_eq!(schema_res["files"].as_array().unwrap().len(), 4);
+    for fname in [
+        "model.schema.json",
+        "entity.schema.json",
+        "patch.schema.json",
+        "intent.schema.json",
+    ] {
+        let content = std::fs::read_to_string(schema_dir.join(fname)).unwrap();
+        let parsed: Value = serde_json::from_str(&content).unwrap();
+        assert!(parsed.is_object());
+    }
+
+    // 2. Seed two-storey house
+    let (code, _, _) =
+        run_bimbo_json(&["--db", db_str, "init", "--id", "house", "--name", "House"]);
+    assert_eq!(code, 0);
+    let (code, commit_res, _) = run_bimbo_json(&[
+        "--db",
+        db_str,
+        "commit",
+        "house",
+        "--base-rev",
+        "0",
+        "--file",
+        fixture_path().to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(commit_res["commit"]["status"], "committed");
+
+    // 3. bimbo export-glb
+    let glb_path = tmp.path().join("out/house.glb");
+    let (code, glb_res, _) = run_bimbo_json(&[
+        "--db",
+        db_str,
+        "export-glb",
+        "house",
+        glb_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    assert!(glb_res["bytes"].as_u64().unwrap() > 100);
+    let glb_bytes = std::fs::read(&glb_path).unwrap();
+    assert_eq!(&glb_bytes[0..4], b"glTF");
+    assert_eq!(u32::from_le_bytes(glb_bytes[4..8].try_into().unwrap()), 2);
+
+    // 4. bimbo export-ifc
+    let ifc_path = tmp.path().join("out/house.ifc");
+    let (code, ifc_res, _) = run_bimbo_json(&[
+        "--db",
+        db_str,
+        "export-ifc",
+        "house",
+        ifc_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0);
+    assert!(ifc_res["bytes"].as_u64().unwrap() > 100);
+    let ifc_text = std::fs::read_to_string(&ifc_path).unwrap();
+    assert!(ifc_text.contains("IFC4X3_ADD2"));
+    assert!(ifc_text.contains("IFCWALL("));
+    assert!(ifc_text.contains("IFCPOLYGONALFACESET("));
+
+    // 5. HTTP /export.glb & /export.ifc
+    let engine = Arc::new(BimEngine::open_sqlite(&db_path).unwrap());
+    let addr = pick_free_addr();
+    let base_url = format!("http://{addr}");
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let server_handle = tokio::spawn(async move {
+        bimbo_server::serve_with_shutdown(engine, addr, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+
+    let base_url_clone = base_url.clone();
+    tokio::task::spawn_blocking(move || {
+        wait_for_health(&base_url_clone, Duration::from_secs(5));
+        let glb_resp = ureq::get(&format!("{base_url_clone}/api/v1/docs/house/export.glb"))
+            .call()
+            .unwrap();
+        assert_eq!(glb_resp.status(), 200);
+        assert_eq!(glb_resp.content_type(), "model/gltf-binary");
+        let mut http_glb = Vec::new();
+        std::io::Read::read_to_end(&mut glb_resp.into_reader(), &mut http_glb).unwrap();
+        assert_eq!(&http_glb[0..4], b"glTF");
+
+        let ifc_resp = ureq::get(&format!("{base_url_clone}/api/v1/docs/house/export.ifc"))
+            .call()
+            .unwrap();
+        assert_eq!(ifc_resp.status(), 200);
+        assert!(ifc_resp.content_type().starts_with("application/x-step"));
+        let http_ifc = ifc_resp.into_string().unwrap();
+        assert!(http_ifc.contains("IFC4X3_ADD2"));
+        assert!(http_ifc.contains("IFCWALL("));
+        assert!(http_ifc.contains("IFCPOLYGONALFACESET("));
+    })
+    .await
+    .unwrap();
+
+    let _ = shutdown_tx.send(());
+    let _ = server_handle.await;
+}
