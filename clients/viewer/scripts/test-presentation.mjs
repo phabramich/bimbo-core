@@ -63,6 +63,7 @@ const errors = [];
 const external = [];
 let fail = false,
   georef = false,
+  siteId,
   stale = false;
 const anchor = { latitude: 55.736579, longitude: 37.574759, elevation: 0, trueNorthRad: 0 };
 page.on('pageerror', e => errors.push(String(e)));
@@ -88,7 +89,9 @@ await page.route('**/*', async route => {
   if (georef && u.pathname.endsWith('/query') && r.postDataJSON()?.types?.includes('Site')) {
     const response = await route.fetch(),
       json = await response.json();
-    json.items.find(i => i.type === 'Site').world = anchor;
+    const site = json.items.find(i => i.type === 'Site');
+    siteId = site.id;
+    site.world = anchor;
     if (stale) json.revision += 1;
     return route.fulfill({ response, json });
   }
@@ -195,11 +198,19 @@ try {
   await page.keyboard.press('Escape');
   await click('Done editing');
   georef = true;
+  await page.evaluate(() => {
+    const map = document.createElement('script');
+    map.type = 'application/json';
+    map.dataset.bimboOsm = 'site:other';
+    document.head.append(map);
+    map.textContent = '{"elements":[]}';
+  });
   await page.setViewportSize({ width: 375, height: 812 });
   await click('Visualize');
   await rendered();
   await page.getByText('Site coordinates available').waitFor();
   await click('Scene');
+  assert.ok(await page.getByText('Site coordinates filled from this project.').isVisible());
   assert.equal(await page.getByLabel('Map origin').inputValue(), 'model');
   assert.equal(await page.getByLabel('Latitude').inputValue(), String(anchor.latitude));
   assert.equal(external.length, 2);
@@ -208,6 +219,26 @@ try {
   await page.getByText('Moscow · Example', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
+  await page.locator('dialog.presentation-view').waitFor({ state: 'detached' });
+  assert.deepEqual(await state(), initial);
+  assert.ok(siteId);
+  await page.evaluate(({ id, lat, lon }) => {
+    const map = document.querySelector('[data-bimbo-osm]');
+    map.dataset.bimboOsm = id;
+    map.textContent = JSON.stringify({
+      elements: [
+        { type: 'way', id: 1, tags: { highway: 'service' }, geometry: [{ lat, lon }, { lat: lat + 0.0003, lon }] },
+      ],
+    });
+  }, { id: siteId, lat: anchor.latitude, lon: anchor.longitude });
+  await click('Visualize');
+  await rendered();
+  await page.getByText(/^Local map ·/).waitFor();
+  await click('Scene');
+  assert.equal(await page.getByLabel('Garden & path').isChecked(), false);
+  assert.equal(external.length, 2);
+  await page.keyboard.press('Escape');
+  await click('Back');
   await page.locator('dialog.presentation-view').waitFor({ state: 'detached' });
   assert.deepEqual(await state(), initial);
   stale = true;

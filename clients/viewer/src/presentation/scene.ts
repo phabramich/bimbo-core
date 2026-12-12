@@ -87,13 +87,15 @@ export function studio(
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.1;
-  controls.maxPolarAngle = Math.PI * 0.512;
+  const defaultMaxPolar = Math.PI * 0.512;
+  controls.maxPolarAngle = defaultMaxPolar;
   controls.maxDistance = 950;
   controls.minDistance = 0.5;
   controls.autoRotateSpeed = 0.65;
   const center = model.bounds.getCenter(new T.Vector3()),
     size = model.bounds.getSize(new T.Vector3());
   const span = Math.max(2, size.length());
+  const narrow = size.y > size.x * 2 && size.z > size.x * 1.5;
   const site = garden(model.bounds, maps, model.terrain);
   const sun = new T.DirectionalLight();
   const ambient = new T.HemisphereLight('#d2e6ff', '#f5d7b6', 1);
@@ -219,6 +221,21 @@ export function studio(
     camera.far = Math.max(4000, distance * 3);
     camera.position.copy(center).addScaledVector(back, distance);
     if (street) camera.position.z = site.group.position.z + 1.68;
+    controls.maxPolarAngle = defaultMaxPolar;
+    // Fitting the full depth of a tall, narrow building can put the eye
+    // inside the opposite block. Frame the front at pedestrian height instead.
+    if (street && narrow) {
+      const setback = Math.max(3, size.z * 0.58, (size.x * 0.84) / camera.aspect);
+      const eye = camera.position.z;
+      const lower = Math.atan2(site.group.position.z - eye, setback);
+      const upper = Math.atan2(model.bounds.max.z - eye, setback);
+      const tilt = (upper + lower) / 2;
+      const horizontal = 2 * Math.atan2(size.x * 0.68, setback * camera.aspect);
+      camera.fov = T.MathUtils.radToDeg(Math.max((upper - lower) / 0.75, horizontal));
+      controls.target.set(center.x, model.bounds.min.y, eye + setback * Math.tan(tilt));
+      camera.position.set(center.x + setback * 0.085, model.bounds.min.y - setback, eye);
+      controls.maxPolarAngle = Math.PI / 2 + tilt + 0.06;
+    }
     camera.updateProjectionMatrix();
     controls.update();
     dirty = true;
@@ -302,12 +319,15 @@ export function studio(
       if (active) selected = undefined;
     },
     replace: (features: Feature[]) => {
-      const next = features.length ? district(features, model.bounds, [...site.sites]) : undefined;
+      const next = features.length
+        ? district(features, model.bounds, [...site.sites], narrow ? 0 : 1.7)
+        : undefined;
       if (city) {
         site.group.remove(city.group);
         release(city.group, true);
       }
       city = next;
+      site.paved(narrow && !!next && !model.terrain);
       if (next) {
         site.group.add(next.group);
         next.lighting(palettes[light].glow);

@@ -245,6 +245,10 @@ export function garden(bounds: T.Box3, maps: Maps, terrain: boolean) {
   return {
     group,
     props: garden,
+    paved: (active: boolean) => {
+      lawn.material.map = active ? maps.paving.map : maps.grass;
+      lawn.material.color.set(active ? '#efe4d4' : '#a7c397');
+    },
     sites,
     lighting: (level: number) => {
       shine.emissiveIntensity = level * 3;

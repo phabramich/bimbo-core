@@ -26,6 +26,8 @@ Choose **Visualize** for a [read-only architectural view](docs/journal/2026-12-1
 
 **Scene** offers wall finishes, building services, landscaping and [OpenStreetMap](https://www.openstreetmap.org/copyright) surroundings. Without site coordinates the viewer starts with an offline Moscow example. **Load OSM** sends a bounding box to VK Maps Overpass only when clicked. **Open JSON…** loads a local extract. These choices last for the current presentation.
 
+An offline presentation can include one OSM extract in its own copy of the built `index.html`. Use a `script` element with `type="application/json"` and `data-bimbo-osm` set to the Site ID. Serialize the extract as JSON and escape every `<` as `\u003c`. The viewer opens it as a local file for a matching georeferenced Site and turns off the sample garden. Anyone with access to that HTML can read the entire extract. Keep site-specific bundles outside this repository.
+
 ### Editing a model
 
 Open an existing project in view mode. Use **New project** to create storeys and optionally a first room. **Edit model** enables drawing, property changes and history. **Done editing** returns to viewing. Each applied change is already saved.

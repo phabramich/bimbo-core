@@ -111,7 +111,13 @@ export function mount(
     notice,
   );
   if (services) scene.model.services.visible = true;
-  const site = coordinates(items.find(i => i.type === 'Site'));
+  const projectSite = items.find(i => i.type === 'Site');
+  const site = coordinates(projectSite);
+  // An offline viewer bundle may carry an OSM extract for one specific Site.
+  // Treat it like a local file. No document field or URL can initiate a map request.
+  const map = document.querySelector<HTMLScriptElement>('script[type="application/json"][data-bimbo-osm]');
+  const bundled = site && map && map.dataset.bimboOsm === projectSite?.id ? map.textContent : null;
+  if (bundled) scene.site.props.visible = false;
   // Keep the address bar useful for sharing presets. Never encode the site,
   // the imported map or coordinates, and never let a link request external data.
   const [view, timeOfDay] = new URLSearchParams(location.hash.slice(1)).get('visualize')?.split(',') ?? [];
@@ -199,7 +205,7 @@ export function mount(
     );
   if (scene.site.props.children.length)
     panel.append(
-      toggle('Garden & path', true, show => {
+      toggle('Garden & path', scene.site.props.visible, show => {
         scene.site.props.visible = show;
         scene.redraw();
       }),
@@ -347,6 +353,7 @@ export function mount(
     }
   }
   if (!site) void load(Source.Demo);
+  else if (bundled) void load(Source.File, new File([bundled], 'district.osm.json'));
   dialog.addEventListener('cancel', e => {
     if (!panel.hidden) {
       e.preventDefault();

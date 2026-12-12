@@ -43,10 +43,10 @@ export function overlaps(points: Offset[], bounds: T.Box2) {
   return inside;
 }
 
-export function district(features: Feature[], bounds: T.Box3, sites: Offset[]) {
+export function district(features: Feature[], bounds: T.Box3, sites: Offset[], setback: number) {
   const group = new T.Group();
   const c = bounds.getCenter(new T.Vector3());
-  const clearance = new T.Box2(box(bounds.min), box(bounds.max)).expandByScalar(1.7);
+  const clearance = new T.Box2(box(bounds.min), box(bounds.max)).expandByScalar(setback);
   const city = new T.Group(),
     land = new T.Group();
   group.add(city, land);
