@@ -15,7 +15,7 @@ use bimbo_intents::{
 };
 use bimbo_mcp::{HttpBackend, LocalBackend, McpBackend};
 use bimbo_render_plan::{
-    build_render_plan, export_model_to_ifc43, export_render_plan_to_glb, render_storey_svg,
+    build_render_plan, export_ifc43_snapshot, export_render_plan_to_glb, render_storey_svg,
     RenderPlanOptions, SvgOptions,
 };
 use bimbo_schema::{
@@ -274,6 +274,12 @@ enum Commands {
         doc_id: String,
         /// MepSystem entity ID
         system_id: String,
+    },
+    /// Query design views (levels, compare, rank, vertical, schedules or impact) with JSON
+    Design {
+        doc_id: String,
+        #[arg(default_value = "{}")]
+        query: String,
     },
     /// List rooms, zones, structural IDs and MEP system schedules
     Coordination {
@@ -912,15 +918,7 @@ fn run(cli: Cli) -> Result<u8, CliError> {
         } => {
             let engine = BimEngine::open_sqlite(&db_path)?;
             let snapshot = engine.get_snapshot(&doc_id)?;
-            let opts = RenderPlanOptions {
-                phase_id: phase,
-                include_rebar,
-                include_spaces: true,
-                include_grid: false,
-                ..RenderPlanOptions::default()
-            };
-            let plan = build_render_plan(&snapshot, &opts);
-            let step = export_model_to_ifc43(&snapshot, &plan)?;
+            let step = export_ifc43_snapshot(&snapshot, phase.as_deref(), include_rebar)?;
             if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent)?;
             }
@@ -1145,6 +1143,16 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             let engine = BimEngine::open_sqlite(&db_path)?;
             let trace = engine.trace_mep_system(&doc_id, &system_id)?;
             write_json_stdout!(&trace, pretty)?;
+            Ok(EXIT_OK)
+        }
+        Commands::Design { doc_id, query } => {
+            let engine = BimEngine::open_sqlite(&db_path)?;
+            let report = bimbo_engine::design::query_document(
+                &engine,
+                &doc_id,
+                &serde_json::from_str(&query)?,
+            )?;
+            write_json_stdout!(&report, pretty)?;
             Ok(EXIT_OK)
         }
         Commands::Coordination { doc_id, phase } => {

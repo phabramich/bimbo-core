@@ -14,7 +14,7 @@ pub use binary::{
     DecodedRenderPlanBinary, RenderPlanBinaryMetadata,
 };
 pub use glb::export_render_plan_to_glb;
-pub use ifc::export_model_to_ifc43;
+pub use ifc::{export_ifc43_snapshot, export_model_to_ifc43};
 pub use mesh::{build_render_plan, build_render_plan_partial};
 pub use svg::render_storey_svg;
 pub use types::{
@@ -399,6 +399,53 @@ mod tests {
             },
         );
         assert_eq!(no_open.meshes.len(), 1);
+
+        let issued = export_ifc43_snapshot(&model, None, false).unwrap();
+        assert_eq!(issued.matches("=IFCRELVOIDSELEMENT(").count(), 3);
+        assert_eq!(issued.matches("=IFCRELFILLSELEMENT(").count(), 2);
+        assert!(issued.contains("'open:door',2.1,1.,.DOOR."));
+        assert!(issued.contains("'open:win',1.5,2.,.WINDOW."));
+        assert!(export_ifc43_snapshot(&model, Some("unknown"), false).is_err());
+
+        for (id, order) in [("before", 0), ("after", 1)] {
+            add_entity(
+                &mut model,
+                Entity::Phase(bimbo_schema::PhaseEntity {
+                    id: id.into(),
+                    name: id.into(),
+                    order,
+                    kind: bimbo_schema::PhaseKind::Stage,
+                    parent: Some("site:main".into()),
+                    meta: Default::default(),
+                }),
+            );
+        }
+        for id in ["open:door", "open:void"] {
+            let Entity::Opening(op) = Arc::make_mut(model.entities.get_mut(id).unwrap()) else {
+                panic!()
+            };
+            op.meta.phase = Some(bimbo_schema::PhaseSpan {
+                created_phase_id: "after".into(),
+                demolished_phase_id: None,
+            });
+        }
+        validate_model(&model).unwrap();
+        let before = export_ifc43_snapshot(&model, Some("before"), false).unwrap();
+        assert!(!before.contains("Entry Door") && !before.contains("Pass-through"));
+        assert_eq!(before.matches("=IFCRELVOIDSELEMENT(").count(), 1);
+        let plan = build_render_plan(
+            &model,
+            &RenderPlanOptions {
+                phase_id: Some("before".into()),
+                ..Default::default()
+            },
+        );
+        let wall = plan
+            .meshes
+            .iter()
+            .find(|m| m.entity_id == "wall:1")
+            .unwrap();
+        assert!((mesh_signed_volume(wall) - (24.0 - 3.0) * 0.2).abs() < 1e-8);
     }
 
     #[test]
@@ -641,6 +688,11 @@ mod tests {
         );
         assert_eq!(validate_model(&model), Ok(()));
         for (phase, lower_area) in [("before", 80.0), ("after", 76.0)] {
+            let step = export_ifc43_snapshot(&model, Some(phase), false).unwrap();
+            assert_eq!(
+                step.matches("=IFCOPENINGELEMENT(").count(),
+                usize::from(phase == "after")
+            );
             let plan = build_render_plan(
                 &model,
                 &RenderPlanOptions {
@@ -1147,6 +1199,7 @@ mod tests {
         add_entity(
             &mut model,
             Entity::Space(SpaceEntity {
+                boundary_walls: Vec::new(),
                 id: "space:1".into(),
                 name: "Living".into(),
                 parent: Some("storey:1".into()),
@@ -1306,6 +1359,7 @@ mod tests {
         add_entity(
             &mut model,
             Entity::Space(SpaceEntity {
+                boundary_walls: Vec::new(),
                 id: "space:1".into(),
                 name: "Room <A&B>".into(),
                 parent: Some("storey:1".into()),
@@ -1713,6 +1767,15 @@ mod tests {
         );
         assert!((chair_inst.transform[12] - 1.5).abs() < 1e-6);
         assert!((chair_inst.transform[13] - 2.0).abs() < 1e-6);
+        // A corner exported as (x,z,-y) on a chair rotated 90° in plan.
+        let m = chair_inst.transform;
+        let point = [0.3, 0.9, -0.3];
+        let world: [f64; 3] = std::array::from_fn(|i| {
+            m[i] * point[0] + m[4 + i] * point[1] + m[8 + i] * point[2] + m[12 + i]
+        });
+        assert!((world[0] - chair_inst.bbox.min[0]).abs() < 1e-6);
+        assert!((world[1] - chair_inst.bbox.max[1]).abs() < 1e-6);
+        assert!((world[2] - chair_inst.bbox.max[2]).abs() < 1e-6);
 
         let door_inst = plan
             .instances
@@ -1724,6 +1787,10 @@ mod tests {
         // s_mid = 2.0 + 0.45 = 2.45; flip_facing rotates 180 deg -> transform[0] reflects flip_hand & 180° (+1.0)
         assert!((door_inst.transform[12] - 2.45).abs() < 1e-6);
         assert!((door_inst.transform[0] - 1.0).abs() < 1e-6);
+        assert!(
+            door_inst.transform[6] > 0.0,
+            "mirrored door remains upright"
+        );
 
         let detailed =
             crate::svg::render_working_plan(&model, "storey:1", &SvgOptions::default(), None)

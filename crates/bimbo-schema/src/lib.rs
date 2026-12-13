@@ -1,6 +1,8 @@
 //! Layer 1: canonical `bimbo` BIM format contract (`v0.2.0`), geometry, transactions,
 //! `ModelIndex`, hard validation, migration, and JSON Schema.
 
+mod area;
+pub mod boundary;
 pub mod entities;
 pub mod enums;
 pub mod geometry;
@@ -18,19 +20,21 @@ pub const MIN_SEGMENT_LEN: f64 = 1e-4;
 pub const MIN_POLYGON_AREA: f64 = 1e-6;
 pub const MAX_ARC_BULGE: f64 = 100.0;
 
+pub use area::polygon_difference_area;
 pub use entities::{
-    AssemblyTypeEntity, BuildingEntity, ClassificationRef, ColumnEntity, ConnectorDef,
-    ConnectorSpecs, CoveringEntity, CoveringSurface, CurtainGridEdgeRef, CurtainOverrides,
-    CurtainPanelOverride, CurtainPanelReplacement, CurtainWallEntity, CurtainWallTypeEntity,
-    Entity, EntityId, EntityMeta, Excavation, ExternalRef, FamilyInstanceEntity, FamilyTypeEntity,
-    FootingEntity, FootingGeometry, GridAxisEntity, GridLayoutRule, GroupEntity, HostPlacement,
-    LinearArray, MassEntity, MassForm, MaterialEntity, MaterialLayer, MemberEntity, MepNodeEntity,
-    MepSegmentEntity, MepSystemEntity, MepSystemSpecs, ModelLinkEntity, OpeningEntity,
-    OpeningPlacement, OpeningTypeEntity, PhaseEntity, PhaseSpan, PortRef, ProfileTypeEntity,
-    RailingEntity, RailingSource, RampEntity, RampPart, RebarSpec, ReinforcementEntity,
-    RoofEdgeOverride, RoofEntity, RoofFacet, RoofForm, SectionEntity, ShaftEntity, ShapeAsset,
-    SiteElementEntity, SiteEntity, SiteGeometry, SlabEntity, SlabSlope, SolidPrim, SpaceEntity,
-    StairEntity, StairPart, StairTypeEntity, StoreyEntity, TerrainEntity, WallEntity, ZoneEntity,
+    AssemblyTypeEntity, BoundaryWall, BuildingEntity, ClassificationRef, ColumnEntity,
+    ConnectorDef, ConnectorSpecs, CoveringEntity, CoveringSurface, CurtainGridEdgeRef,
+    CurtainOverrides, CurtainPanelOverride, CurtainPanelReplacement, CurtainWallEntity,
+    CurtainWallTypeEntity, Entity, EntityId, EntityMeta, Excavation, ExternalRef,
+    FamilyInstanceEntity, FamilyTypeEntity, FootingEntity, FootingGeometry, GridAxisEntity,
+    GridLayoutRule, GroupEntity, HostPlacement, LinearArray, MassEntity, MassForm, MaterialEntity,
+    MaterialLayer, MemberEntity, MepNodeEntity, MepSegmentEntity, MepSystemEntity, MepSystemSpecs,
+    ModelLinkEntity, OpeningEntity, OpeningPlacement, OpeningTypeEntity, PhaseEntity, PhaseSpan,
+    PortRef, ProfileTypeEntity, RailingEntity, RailingSource, RampEntity, RampPart, RebarSpec,
+    ReinforcementEntity, RoofEdgeOverride, RoofEntity, RoofFacet, RoofForm, SectionEntity,
+    ShaftEntity, ShapeAsset, SiteElementEntity, SiteEntity, SiteGeometry, SlabEntity, SlabSlope,
+    SolidPrim, SpaceEntity, StairEntity, StairPart, StairTypeEntity, StoreyEntity, TerrainEntity,
+    WallEntity, ZoneEntity,
 };
 pub use enums::{
     AssemblyUsage, BrepFormat, BuildingKind, ClassificationSystem, ComponentCategory, CoveringKind,
@@ -393,6 +397,7 @@ mod tests {
         add(
             &mut m,
             Entity::Space(SpaceEntity {
+                boundary_walls: Vec::new(),
                 id: "space:1".into(),
                 name: "Living".into(),
                 parent: Some("storey:1".into()),

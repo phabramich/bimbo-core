@@ -773,6 +773,7 @@ To keep JSON documents small and LLM contexts clean:
   - SQLite table `assets(sha256 TEXT PRIMARY KEY, format TEXT NOT NULL, byte_len INTEGER NOT NULL, data BLOB NOT NULL, created_at TEXT NOT NULL)` (or filesystem blob dir `<db>.assets/<ab>/<sha256>.<ext>`).
 - `bimbo-schema` validates only `Sha256Hex` syntax and `bbox_min <= bbox_max` (pure, zero I/O).
 - `bimbo-engine` optionally verifies asset presence on commit/export (`MISSING_ASSET` diagnostic or flag).
+- GLB assets use metres, glTF Y-up axes and self-contained resources. The shape's local bounds and connectors are BIM Z-up. The column-major `InstanceMeshRef.transform` maps native GLB coordinates directly into the BIM world, including the inverse of the export conversion `(x, y, z) → (x, z, -y)`. Apply this matrix once. STEP/BREP coordinates remain Z-up. Since T18.4, clients that previously corrected GLB axes themselves must remove that correction and regenerate cached render plans. Legacy Z-up data packed directly into GLB must be re-exported as Y-up.
 
 ---
 
@@ -794,7 +795,8 @@ To keep JSON documents small and LLM contexts clean:
 
 `{ "severity": "info" | "warning" | "error", "code": "...", "entityIds": [...], "message": "..." }`
 
-- **T0:** `WALL_EXCEEDS_STOREY_HEIGHT`, `OVERLAPPING_WALLS`, `SPACE_OUTSIDE_SLAB`, `OVERLAPPING_SPACES`, `UNUSED_TYPE`, `UNUSED_MATERIAL`.
+- **T0:** `WALL_EXCEEDS_STOREY_HEIGHT`, `OVERLAPPING_WALLS`, `SPACE_OUTSIDE_SLAB`, `OVERLAPPING_SPACES`, `DUPLICATE_SPACE_NUMBER`, `UNUSED_TYPE`, `UNUSED_MATERIAL`.
+  - Room number checks compare nonblank, trimmed, lowercased numbers on the same storey in overlapping phase intervals. Overlap checks additionally require vertical overlap and positive shared plan area beyond tolerance, with 2 mm chord approximation for arcs. Room quantities use the analytic area of line and arc contours minus holes.
 - **T1:** `STAIR_BLONDEL_OUT_OF_RANGE`, `STAIR_RISER_EXCEEDS_TYPE`, `STAIR_TREAD_BELOW_TYPE`, `RAMP_EXCEEDS_MAX_SLOPE`, `COLUMN_WALL_CLASH`, `BEAM_OPENING_CLASH`, `ZONE_EMPTY_STOREY`, `SLAB_NO_SUPPORT`.
 - **T2:** `MISSING_ASSET_BLOB`, `INSTANCE_OVERLAP`, `DOOR_SWING_BLOCKED`.
 - **T3:** `MEP_DISCONNECTED_SUBGRAPH`, `MEP_OPEN_FREE_END`, `MEP_INSUFFICIENT_SLOPE`, `PORT_POSITION_MISMATCH`, `MEP_DUPLICATE_PORT_BINDING`, `MEP_CLASH_STRUCTURAL`, `MEP_CLASH_ARCHITECTURAL`, `MEP_CLASH_MEP`, `CIRCUIT_BREAKER_OVERLOAD`, `CARRIER_OVERFILLED`.
@@ -851,3 +853,9 @@ To keep JSON documents small and LLM contexts clean:
 | `Space.geometry: Polygon2` | `Region2::Polygon(geometry)` + `number: None` + `unheated: false` |
 | `Building` / `Storey` | add defaults `kind: "other"` / `kind: "typical"` |
 | All entities | empty `EntityMeta` (`mark: None`, `phase: None`, `classification: []`, `externalRef: None`) |
+
+### T19.1 Optional Space constraints (0.5 additive extension)
+
+An absent or empty `Space.boundaryWalls` leaves the explicit region manual. Reading never solves constraints. For a simple polygon without holes, one ordered `{wallId, side}` per outer edge references a straight upright room-bounding wall on the same storey. Center follows the axis, left/right follow the corresponding physical face. Adjacent finite lines must intersect at the stored vertex within EPS. The canonical region stays explicit. A raw transaction must include any necessary region replacements.
+
+`bindSpaceWalls {id, enabled}` accepts exactly one matching host per edge or clears all links. Intent compilation resolves unchanged bound outlines once after a batch, before validation and diff. Missing support, a gap or an invalid loop requires repair or explicit detach. Interior partitions never create, merge or renumber spaces automatically. Older readers can display the region but can drop the constraint on write. Upgrade editors before using this opt-in field.
