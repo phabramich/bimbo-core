@@ -34,7 +34,18 @@ const MAX_ID_GEN_ATTEMPTS: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct SpaceChange {
+    pub id: EntityId,
+    pub name: String,
+    pub before_m2: f64,
+    pub after_m2: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct CompiledIntent {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub space_changes: Vec<SpaceChange>,
     pub patch: PatchTransaction,
     pub created_ids: Vec<EntityId>,
     pub updated_ids: Vec<EntityId>,
@@ -107,6 +118,7 @@ pub fn compile_intent(
     execute_intent(&mut ctx, intent, 0)?;
     // Solve once after all edits in a batch, before deriving the reversible patch.
     let mut rooms = Vec::new();
+    let mut space_changes = Vec::new();
     for entity in ctx.working.entities.values() {
         let Entity::Space(sp) = entity.as_ref() else {
             continue;
@@ -124,6 +136,12 @@ pub fn compile_intent(
             .map_err(|message| IntentError::InvalidInput { message })?;
         if geometry != sp.geometry {
             let mut updated = sp.clone();
+            space_changes.push(SpaceChange {
+                id: sp.id.clone(),
+                name: sp.name.clone(),
+                before_m2: sp.geometry.area(),
+                after_m2: geometry.area(),
+            });
             updated.geometry = geometry;
             rooms.push(updated);
         }
@@ -164,6 +182,7 @@ pub fn compile_intent(
     let summary = format_summary(created_ids.len(), updated_ids.len(), deleted_ids.len());
 
     Ok(CompiledIntent {
+        space_changes,
         patch,
         created_ids,
         updated_ids,
