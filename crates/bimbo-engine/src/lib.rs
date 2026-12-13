@@ -731,6 +731,7 @@ mod tests {
                 kind: StoreyKind::Typical,
             }),
             Entity::Space(SpaceEntity {
+                boundary_walls: Vec::new(),
                 id: "space:1".into(),
                 name: "Living".into(),
                 parent: Some("storey:1".into()),
