@@ -197,7 +197,9 @@ export function buildShell(root: HTMLElement) {
   const visualize = action(tx('Visualize'), 'visualize', tx('Visualize'), 'visualize');
   visualize.title = tx('Visualize · Lighting, materials and surroundings');
   visualize.disabled = true;
-  switcher.append(svgCloseBtn, svgModalBtn, visualize);
+  const edition = action(tx('Showcase'), 'edition', tx('Showcase'), 'edition');
+  edition.disabled = true;
+  switcher.append(svgCloseBtn, svgModalBtn, visualize, edition);
   const right = el('div', 'top-actions surface');
   const undo = action(tx('Undo'), 'undo');
   const redo = action(tx('Redo'), 'redo');
@@ -279,6 +281,10 @@ export function buildShell(root: HTMLElement) {
     }),
   );
   const sectionButton = action(tx('Sections'), 'section', '', 'tool-btn');
+  const explode = action(tx('Exploded view'), 'stack', '', 'tool-btn');
+  explode.dataset.tip = tx('Exploded view');
+  explode.removeAttribute('title');
+  explode.disabled = true;
   sectionButton.dataset.tip = tx('Sections');
   sectionButton.removeAttribute('title');
   const createGroup = el('div', 'create-group');
@@ -294,7 +300,8 @@ export function buildShell(root: HTMLElement) {
   createGroup.append(currentTool, createButton, choices);
   palette.setAttribute('role', 'group');
   palette.setAttribute('aria-label', tx('Navigation and measurement'));
-  palette.append(toolBarEl, sectionButton, createGroup);
+  palette.append(toolBarEl, sectionButton, explode);
+  tools.append(createGroup);
 
   const closeChoices = (restoreFocus = false) => {
     choices.hidden = true;
@@ -359,6 +366,11 @@ export function buildShell(root: HTMLElement) {
   });
   toolSide.append(toolContext, sections);
   const toggleChipsHost = el('div', 'toggle-chips');
+  const camera = el('div', 'group-title camera-controls');
+  const fitBtn = action(tx('Fit model'), 'fit');
+  const closer = action(tx('Zoom in'), 'plus');
+  const farther = action(tx('Zoom out'), 'minus');
+  camera.append(el('span', '', tx('Camera')), farther, closer, fitBtn);
   const camGroup = el('div', 'segmented');
   const perspBtn = el('button', 'btn is-active', tx('Perspective'));
   const orthoBtn = el('button', 'btn', tx('Orthographic'));
@@ -380,7 +392,7 @@ export function buildShell(root: HTMLElement) {
     phaseSelect,
     toggleChipsHost,
 
-    el('div', 'group-title', tx('Camera')),
+    camera,
     camGroup,
     views,
     elevations,
@@ -418,11 +430,6 @@ export function buildShell(root: HTMLElement) {
     compass.append(line);
     return { line, label };
   });
-  const zoom = el('div', 'zoom surface');
-  const fitBtn = action(tx('Fit model'), 'fit');
-  const closer = action(tx('Zoom in'), 'plus');
-  const farther = action(tx('Zoom out'), 'minus');
-  zoom.append(closer, farther, fitBtn);
   const empty = el('div', 'empty-scene');
   empty.hidden = true;
   const refreshDocsBtn = action(tx('Refresh documents and model'), 'refresh', tx('Refresh'));
@@ -570,10 +577,10 @@ export function buildShell(root: HTMLElement) {
     svgBackdrop.classList.toggle('open', open);
     svgModalBtn.setAttribute('aria-pressed', String(open));
     svgCloseBtn.setAttribute('aria-pressed', String(!open));
-    for (const control of [tools, filters, compass, zoom, viewportHost]) control.inert = open;
+    for (const control of [tools, filters, compass, viewportHost]) control.inert = open;
   };
   setPlanOpen(false);
-  vpWrap.append(viewportHost, empty, filters, viewPopup, compass, zoom, tools, svgBackdrop, toastEl);
+  vpWrap.append(viewportHost, empty, filters, viewPopup, compass, tools, svgBackdrop, toastEl);
   workspace.append(vpWrap, panel);
   const app = mainMenu(commands, overview, refreshDocsBtn, () => {
     closeChoices();
@@ -585,6 +592,9 @@ export function buildShell(root: HTMLElement) {
 
   return {
     shell,
+    panelTitle,
+    explode,
+    edition,
     visualize,
     editMode,
     history,

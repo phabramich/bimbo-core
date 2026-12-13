@@ -32,6 +32,23 @@ export function nextLanguage() {
 }
 
 const ru: Record<string, string> = {
+  'Next storey': 'Этаж выше',
+  'Previous storey': 'Этаж ниже',
+  'Open floor plan': 'Открыть план',
+  'Inside': 'Внутри',
+  'Outside': 'Снаружи',
+  'Showcase': 'Подача',
+  'Exploded view': 'Разнести этажи',
+  'Storey spacing': 'Расстояние между этажами',
+  'Open facade': 'Открыть фасад',
+  'Download HTML': 'Скачать HTML',
+  'Cutaway': 'Разрез',
+  'Facade': 'Фасад',
+  'By floor': 'По этажам',
+  'Room list': 'Состав этажа',
+  'Preparing sheets': 'Подготовка листов',
+  'Showcase includes images, plans, room names and areas.': 'В файл войдут изображения, планы, названия и площади помещений.',
+  'Missing assets': 'Нет файлов геометрии',
   'Edit section': 'Раздел редактора',
   'Menu and actions': 'Меню и команды',
   'My tools': 'Мои инструменты',

@@ -8,6 +8,7 @@ import type { CameraPose } from './viewport';
 interface SavedView {
   title: string;
   pose: CameraPose;
+  spread?: { pose: CameraPose; floor: string; gap: number; open: boolean };
   storey: string;
   phase: string;
   cuts?: Cut[];
@@ -26,14 +27,12 @@ interface SavedView {
 
 function valid(v: SavedView) {
   const pt = (p: number[]) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+  const pose = (p: CameraPose) => p && ['perspective', 'orthographic'].includes(p.mode) &&
+    pt(p.position) && pt(p.target) && Number.isFinite(p.halfHeight) && p.halfHeight > 0;
   return (
-    v &&
-    v.pose &&
-    ['perspective', 'orthographic'].includes(v.pose.mode) &&
-    pt(v.pose.position) &&
-    pt(v.pose.target) &&
-    Number.isFinite(v.pose.halfHeight) &&
-    v.pose.halfHeight > 0 &&
+    v && pose(v.pose) &&
+    (v.spread === undefined || (v.spread && pose(v.spread.pose) && typeof v.spread.floor === 'string' &&
+      Number.isFinite(v.spread.gap) && v.spread.gap >= 0 && v.spread.gap <= 5 && typeof v.spread.open === 'boolean')) &&
     [v.title, v.storey, v.phase, v.system, v.zone].every(s => typeof s === 'string') &&
     Object.values(View).includes(v.view) &&
     Object.values(Context).includes(v.context) &&

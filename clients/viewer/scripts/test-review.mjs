@@ -53,6 +53,10 @@ try {
       async () => window.bimbo?.agent && (await window.bimbo.agent.execute('bimbo_context')).ready,
     );
   }
+  const mode = page.locator('.switcher .action[aria-pressed=true]').first();
+  assert.equal(await mode.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(255, 223, 237)');
+  const activeTool = page.locator('.tool-bar .tool-btn[aria-pressed=true]').first();
+  assert.equal(await activeTool.evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(40, 42, 48)');
   const button = (name) => page.getByRole('button', { name, exact: true });
   const run = (key, input = {}) =>
     page.evaluate(
@@ -142,8 +146,8 @@ try {
   };
   const palette = page.locator('.tool-palette');
   const dock = await palette.boundingBox();
-  assert.ok(dock.height <= 44 && dock.width < 190);
-  assert.equal(await palette.getByRole('button').count(), 4);
+  assert.ok(dock.height <= 44 && dock.width < 216);
+  assert.equal(await palette.getByRole('button').count(), 5);
   assert.equal(await button('Create').count(), 0);
   const initial = await camera();
   await button('Details').click();
@@ -167,7 +171,10 @@ try {
   );
   const travel = new Vector3(...(await camera()).position).sub(perspective.position).normalize();
   assert.ok(travel.dot(ray) > 0.99999, 'Perspective zoom drifted from cursor');
+  assert.equal(await button('Fit model').count(), 0);
+  await button('View settings').click();
   await button('Fit model').click();
+  await button('Close settings').click();
   await button('Sections').click();
   await button('Cut X').click();
   await button('Cut Z').click();
@@ -195,12 +202,12 @@ try {
   await button('View settings').click();
   await button('Orthographic').click();
   await button('Top').click();
-  await button('Close settings').click();
   const project = ({ target, halfHeight }, x, y) => [
     bounds.x + bounds.width / 2 + ((x - target[0]) * bounds.height) / (2 * halfHeight),
     bounds.y + bounds.height / 2 - ((y - target[1]) * bounds.height) / (2 * halfHeight),
   ];
   await button('Zoom out').click();
+  await button('Close settings').click();
   const view = await camera();
   const start = project(view, 0, 0),
     end = project(view, 6, 0);
@@ -278,8 +285,8 @@ try {
   assert.equal((await run('context')).tool, 'select');
   await button('View settings').click();
   await button('Top').click();
-  await button('Close settings').click();
   await button('Zoom out').click();
+  await button('Close settings').click();
   await button('Edit model').click();
   assert.equal(await button('Wall').count(), 0);
   await button('Create').click();

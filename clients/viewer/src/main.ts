@@ -13,8 +13,10 @@ import { el } from './tools/helpers';
 import { buildShell, Panel } from './workspace';
 import { commandMenu, type Action } from './actions';
 import { icon } from './icons';
+import { area, describe, planImage, storeyIndex } from './edition/levels';
 import { Schedules, Tab, download } from './schedules';
-import { View, Context, emptyReport, members, objectFacts, useColor, visibility, words } from './coordination';
+import { View, Display, Context, emptyReport, members, objectFacts, useColor, visibility, words } from './coordination';
+import { layout, type Layout } from './edition/layout';
 import {
   BimboWsClient,
   HttpStatusError,
@@ -185,6 +187,7 @@ function bootstrap(): void {
   };
 
   const viewport = new BimViewport(ui.viewportHost, {
+    beforeAuthoring: () => assemble(),
     onSelectEntity: (entityId) => {
       if(sdkHandle?.sdk.getActiveTool()==='select')void selectEntity(entityId);
     },
@@ -483,6 +486,8 @@ function bootstrap(): void {
 
   const renderInspector = () => {
     ui.inspectorHost.replaceChildren();
+    ui.panelTitle.querySelector('.floor-step')?.remove();
+    ui.details.classList.toggle('context-card', !!state.selectedEntityId);
     ui.rawToggleBtn.hidden = !state.inspected;
     ui.quantitiesHost.hidden = !!state.selectedEntityId;
     ui.rawToggleBtn.classList.toggle('is-active', state.showRawJson);
@@ -528,27 +533,31 @@ function bootstrap(): void {
 
     const header = el('div', 'entity-header');
     const badgeRow = el('div', 'entity-badge-row');
-    const floorId = (id: string) => {
-      const byId = new Map(state.entities.map(item => [item.id, item]));
-      let item = byId.get(id);
-      while (item && item.type !== 'Storey' && item.parent) item = byId.get(item.parent);
-      return item?.type === 'Storey' ? item.id : null;
-    };
+    const floorId = storeyIndex(state.entities);
     const planOpen = ui.svgBackdrop.classList.contains('open');
-    const floor = floorId(entity.id);
+    const levels = collectAllStoreys(state.summary);
+    const zoneRooms =
+      entity.type === 'Zone'
+        ? schedules.report.rooms.filter((r) => r.zones.some((z) => z.id === entity.id))
+        : [];
+    const floor =
+      floorId(entity.id) ??
+      zoneRooms.find((r) => r.storeyId === state.storeyFilter)?.storeyId ??
+      zoneRooms[0]?.storeyId;
+    const level = levels.find((s) => s.id === floor);
     const focusBtn = el('button', 'btn', tx('Focus'));
     focusBtn.addEventListener('click', () => {
       if (ui.svgBackdrop.classList.contains('open')) {
         if (!sheet.focus(entity.id)) showToast(tx('Object is outside this plan or on a hidden layer.'));
         return;
       }
-      const system = schedules.report.systems.find(s => s.id === entity.id);
+      const system = schedules.report.systems.find((s) => s.id === entity.id);
       viewport.focusEntities(system ? members(system) : [entity.id]);
     });
     const typeLabel = entity.type === 'Space' ? tx('Room') : words(entity.type).replace('Mep ', 'MEP ');
     badgeRow.append(el('span', 'type-pill', typeLabel), focusBtn);
-    if (floor && !['Storey','Roof'].includes(entity.type)) {
-      const locate = el('button','btn',planOpen ? tx('See in 3D') : tx('On plan'));
+    if (floor && !['Storey', 'Roof', 'Zone'].includes(entity.type)) {
+      const locate = el('button', 'btn', planOpen ? tx('See in 3D') : tx('On plan'));
       locate.onclick = async () => {
         if (planOpen) {
           ui.setPlanOpen(false);
@@ -557,7 +566,10 @@ function bootstrap(): void {
             await refreshActiveDocument();
           }
           if (entity.type === 'Space') schedules.open(Tab.Rooms);
-          else if (!viewport.selectable(entity.id)) { schedules.reset(); updateView(); }
+          else if (!viewport.selectable(entity.id)) {
+            schedules.reset();
+            updateView();
+          }
           viewport.focusEntity(entity.id);
         } else {
           await openSvgModal(floor);
@@ -567,7 +579,90 @@ function bootstrap(): void {
       };
       badgeRow.append(locate);
     }
-    header.append(badgeRow, el('div', 'entity-title', entity.name || typeLabel));
+    const floorOverview = entity.type === 'Storey' || entity.type === 'Zone';
+    const contents =
+      level && floorOverview ? describe(level, zoneRooms.length ? zoneRooms : schedules.report.rooms) : null;
+    const title =
+      entity.type === 'Storey' && contents?.count && contents.title !== tx('Storey')
+        ? contents.title
+        : entity.name || typeLabel;
+    const compact = !!contents?.count && entity.type === 'Storey' && !editing;
+    const [label, ...variants] = compact ? title.split(' · ') : [title];
+    const heading = el('div', 'entity-title', label);
+    if (variants.length) heading.append(el('span', 'unit-type', variants.join(' · ')));
+    header.append(heading, badgeRow);
+    if (level && state.docId) {
+      const step = el('div', 'floor-step');
+      const names = level.name.split(' · ');
+      const numbered = names.length > 1 && /^-?\d+$/.test(names[0]!);
+      const go = button(
+        compact && numbered ? tx('Storey') + ' ' + names[0]!.padStart(2, '0') : level.name,
+        () => void selectEntity(level.id),
+      );
+      go.title = level.name;
+      go.prepend(icon('browse'));
+      step.append(go);
+      for (const dir of [-1, 1]) {
+        const next = levels[levels.indexOf(level) + dir];
+        const jump = button('', () => {
+          if (!next) return;
+          if (planOpen) void openSvgModal(next.id);
+          void selectEntity(next.id);
+        });
+        jump.append(icon(dir === 1 ? 'next' : 'previous'));
+        jump.title = dir === 1 ? tx('Next storey') : tx('Previous storey');
+        jump.setAttribute('aria-label', jump.title);
+        jump.disabled = !next;
+        step.append(jump);
+      }
+      ui.panelTitle.querySelector('strong')!.after(step);
+      if (compact) {
+        const z = new Intl.NumberFormat(language, {
+          minimumFractionDigits: 3,
+          signDisplay: 'exceptZero',
+        }).format(level.elevation);
+        heading.after(
+          el('div', 'level-caption', (numbered ? names[1] : level.name) + '   /   ' + z + ' ' + tx('m')),
+        );
+      }
+      const strip = button('', () => void openSvgModal(level.id));
+      strip.className = 'context-plan';
+      strip.title = tx('Open floor plan');
+      strip.setAttribute('aria-label', strip.title);
+      const img = el('img');
+      img.alt = '';
+      strip.append(img);
+      header.insertBefore(strip, badgeRow);
+      void planImage(state.docId, state.revision, state.phaseFilter, level.id, floorOverview ? '' : entity.id)
+        .then((url) => {
+          if (url) img.src = url;
+          else strip.remove();
+        })
+        .catch(() => strip.remove());
+      if (contents?.count) {
+        badgeRow.remove();
+        const total = (key: string, value: number) => {
+          const line = el('div', 'level-total');
+          line.append(el('span', '', tx(key)), el('strong', '', area(value)));
+          header.append(line);
+        };
+        total('Inside', contents.internal);
+        for (const r of contents.inside) {
+          const room = button(r.name, () => {
+            if (!planOpen && !state.showSpaces && schedules.mode !== View.Rooms) schedules.open(Tab.Rooms);
+            void selectEntity(r.id);
+          });
+          room.className = 'level-room';
+          room.append(el('span', '', area(r.areaM2)));
+          header.append(room);
+        }
+        if (contents.outside.length) total('Outside', contents.external);
+        const open = button(tx('Open floor plan'), () => void openSvgModal(level.id));
+        open.prepend(icon('plan'));
+        open.classList.add('open-floor');
+        header.append(open);
+      }
+    }
     ui.inspectorHost.append(header);
     const canChange=editing && sdkHandle?.sdk.getActiveTool()==='select';
     const row=canChange && entity.type!=='Site'?el('div','edit-row'):null;
@@ -653,6 +748,13 @@ function bootstrap(): void {
       const group = el('details', 'relations');
       group.append(el('summary', '', tx('Related objects')), links);
       ui.inspectorHost.append(group);
+    }
+
+    if (compact) {
+      const extra = el('details','floor-more');
+      extra.append(el('summary','',tx('Details')));
+      while (header.nextSibling) extra.append(header.nextSibling);
+      if (extra.childElementCount > 1) ui.inspectorHost.append(extra);
     }
 
     if (state.showRawJson) {
@@ -757,7 +859,7 @@ function bootstrap(): void {
       const coords = el('div', 'clash-sub', `@ ${formatPoint(clash.point)}`);
       btn.append(head, pair, coords);
       btn.addEventListener('click', () => {
-        viewport.focusPoint(clash.point, 4.0);
+        viewport.focusPoint(clash.point, 4.0, clash.entityA);
         void selectEntity(clash.entityA);
       });
       ui.clashesHost.append(btn);
@@ -832,12 +934,82 @@ function bootstrap(): void {
     };
   }
 
+  let spread: { pose: ReturnType<BimViewport['cameraPose']>; floor: string; layout: Layout } | null = null;
+  const gap = el('input');
+  gap.type = 'range';
+  gap.min = '0';
+  gap.max = '5';
+  gap.step = '0.1';
+  gap.value = '2';
+  gap.setAttribute('aria-label', tx('Storey spacing'));
+  const peel = button('', () => {
+    peel.setAttribute('aria-pressed', String(peel.getAttribute('aria-pressed') !== 'true'));
+    updateView();
+  });
+  peel.prepend(icon('section'));
+  peel.title = tx('Open facade');
+  peel.setAttribute('aria-label', peel.title);
+  peel.setAttribute('aria-pressed', 'true');
+  const spreadTools = el('div', 'spread-tools');
+  const distance = el('output');
+  spreadTools.hidden = true;
+  spreadTools.append(peel, gap, distance);
+  ui.filters.append(spreadTools);
+  ui.explode.setAttribute('aria-pressed', 'false');
+  const makeLayout = () =>
+    layout(collectAllStoreys(state.summary), state.entities, schedules.report, gap.valueAsNumber);
+  gap.oninput = () => {
+    if (!spread) return;
+    spread.layout = makeLayout();
+    updateView();
+  };
+  gap.onchange = () => viewport.fitToModel();
+  function assemble(restoreFloor = true) {
+    if (!spread) return;
+    const { pose, floor } = spread;
+    spread = null;
+    setCameraUi(pose.mode);
+    viewport.restoreCamera(pose);
+    updateView();
+    if (restoreFloor && floor && collectAllStoreys(state.summary).some((s) => s.id === floor)) {
+      state.storeyFilter = floor;
+      ui.storeySelect.value = floor;
+      void refreshActiveDocument();
+    }
+  }
+  async function separate(spacing: number) {
+    if (plugins.active()) ui.showPanel(Panel.Closed);
+    gap.valueAsNumber = spacing;
+    sdkHandle?.sdk.setActiveTool('select');
+    ui.setPlanOpen(false);
+    const doc = state.docId,
+      floor = state.storeyFilter;
+    const pose = viewport.cameraPose();
+    if (floor) {
+      state.storeyFilter = '';
+      ui.storeySelect.value = '';
+      ui.explode.disabled = true;
+      await refreshActiveDocument();
+      if (state.docId !== doc || state.storeyFilter || activeRenderRevision === null || ui.explode.disabled)
+        return;
+    }
+    spread = { pose, floor, layout: makeLayout() };
+    setCameraUi('orthographic');
+    updateView();
+    viewport.fitToModel();
+  }
+  ui.explode.onclick = () => (spread ? assemble() : void separate(gap.valueAsNumber || 2));
+
   const updateView = () => {
+    ui.explode.setAttribute('aria-pressed', String(!!spread));
+    spreadTools.hidden = !spread;
+    distance.value = gap.valueAsNumber.toLocaleString(language, { minimumFractionDigits: 1 }) + ' ' + tx('m');
+    viewport.setLayout(spread?.layout ?? null, collectAllStoreys(state.summary));
     cuts.apply();
     const { mode, report, zoneId } = schedules;
-    for(const [item,button] of ui.modesByView) button.setAttribute('aria-pressed',String(item===mode));
-    const active = report.systems.find(s => s.id === schedules.systemId);
-    if (active && state.storeyFilter && !members(active).some(id => viewport.hasGeometry(id))) {
+    for (const [item, button] of ui.modesByView) button.setAttribute('aria-pressed', String(item === mode));
+    const active = report.systems.find((s) => s.id === schedules.systemId);
+    if (active && state.storeyFilter && !members(active).some((id) => viewport.hasGeometry(id))) {
       schedules.systemId = '';
     }
     const { systemId } = schedules;
@@ -847,27 +1019,48 @@ function bootstrap(): void {
       ui.svgSystem.value = system;
       highlightPlan();
     }
-    const filter = visibility(report, mode, systemId, context, zoneId);
+    const normal = visibility(report, mode, systemId, context, zoneId);
+    const layer = spread?.layout;
+    const opened = peel.getAttribute('aria-pressed') === 'true';
+    const filter = (id: string, type: string) => {
+      if (
+        layer &&
+        mode !== View.Services &&
+        ((opened && layer.facade.has(id)) || (mode === View.Model && layer.services.has(id)))
+      )
+        return Display.Hidden;
+      return normal(id, type);
+    };
     const outline = mode === View.Rooms || (mode === View.Services && context === Context.Outline);
     viewport.setDisplay(filter, outline);
     viewport.setShowSpaces(mode === View.Rooms || state.showSpaces);
     viewport.setRoomLabels(mode === View.Rooms ? report.rooms : [], zoneId);
     viewport.setShowGrid(state.showGrid);
     viewport.setShowClashes(state.showClashes);
-    state.clashes = allClashes.filter(c => viewport.inView(c.entityA) && viewport.inView(c.entityB));
+    state.clashes = allClashes.filter((c) => viewport.inView(c.entityA) && viewport.inView(c.entityB));
     viewport.setClashes(state.showClashes ? state.clashes : []);
-    const system = mode === View.Services && report.systems.find(s => s.id === systemId);
+    const system = mode === View.Services && report.systems.find((s) => s.id === systemId);
     const title = system ? system.name : mode === View.Rooms && zoneId ? name(zoneId) : tx(mode);
     ui.viewLabel.textContent = mode === View.Model ? tx('View') : title;
-    ui.resetView.hidden = mode === View.Model && !state.phaseFilter &&
-      !state.showSpaces && state.showEdges && state.showGrid && !state.showClashes &&
-      !state.includeRebar && !cuts.read().length && viewport.getCameraMode() === 'perspective';
+    ui.resetView.hidden =
+      !spread &&
+      mode === View.Model &&
+      !state.phaseFilter &&
+      !state.showSpaces &&
+      state.showEdges &&
+      state.showGrid &&
+      !state.showClashes &&
+      !state.includeRebar &&
+      !cuts.read().length &&
+      viewport.getCameraMode() === 'perspective';
     ui.settings.classList.toggle('filtered', !ui.resetView.hidden);
     const selected = state.selectedEntityId;
     if (selected && !ui.svgBackdrop.classList.contains('open')) {
-      const wasSystem = report.systems.some(s => s.id === selected);
-      if ((wasSystem && (mode !== View.Services || systemId !== selected)) ||
-          (viewport.hasGeometry(selected) && !viewport.selectable(selected))) {
+      const wasSystem = report.systems.some((s) => s.id === selected);
+      if (
+        (wasSystem && (mode !== View.Services || systemId !== selected)) ||
+        (!spread && viewport.hasGeometry(selected) && !viewport.selectable(selected))
+      ) {
         void selectEntity(null);
       }
     }
@@ -878,6 +1071,7 @@ function bootstrap(): void {
   };
 
   ui.resetView.onclick = () => {
+    assemble();
     schedules.reset();
     setCameraUi('perspective');
     const changed = state.includeRebar || state.phaseFilter;
@@ -993,6 +1187,13 @@ function bootstrap(): void {
       document.title = summary.name + ' · BIMbo';
       ui.empty.hidden = Object.keys(summary.countsByType).length > 1;
       ui.visualize.disabled = !ui.empty.hidden;
+      const levels=collectAllStoreys(summary);
+      ui.edition.disabled = ui.visualize.disabled || !levels.length;
+      ui.explode.disabled = ui.edition.disabled || new Set(levels.map(s=>s.elevation)).size<2;
+      if (spread) {
+        if(ui.explode.disabled)assemble(false);
+        else spread.layout=makeLayout();
+      }
       if (!ui.empty.hidden) emptyWorkspace(true);
       ui.planRoom.disabled = ui.room.disabled = !collectAllStoreys(summary).length;
       menu.refresh();
@@ -1070,12 +1271,14 @@ function bootstrap(): void {
   });
 
   const switchDocument = async (nextDocId: string | null) => {
+    assemble(false);
     setEditing(false);
     local = { revision: -1, undo: 0, redo: 0 };
     ++generation;
     state.docId = nextDocId;
     agent.reset();
     ui.visualize.disabled = true;
+    ui.edition.disabled = ui.explode.disabled = true;
     loadViews(nextDocId);
     ui.editMode.disabled=!nextDocId;
     const url = new URL(location.href);
@@ -1140,6 +1343,40 @@ function bootstrap(): void {
         await switchDocument(first.id);
         if (requested === first.id && state.docId === first.id) {
           if (location.hash.startsWith('#visualize=')) ui.visualize.click();
+          else if (!location.hash && ['structure', 'services'].includes(params.get('view') ?? '')) {
+            const storey = params.get('level');
+            const system = params.get('system');
+            const url = new URL(location.href);
+            for (const key of ['view', 'level', 'system']) url.searchParams.delete(key);
+            window.history.replaceState(window.history.state, '', url);
+            if (storey && collectAllStoreys(state.summary).some(s => s.id === storey)) {
+              state.storeyFilter = storey;
+              await refreshActiveDocument();
+            }
+            if (state.docId !== first.id) return;
+            if (params.get('view') === 'structure') {
+              schedules.view.value = View.Structure;
+              schedules.open(Tab.Tree);
+            } else {
+              schedules.systemId = schedules.report.systems.find(s => s.id === system)?.id ?? '';
+              schedules.open(Tab.Systems);
+            }
+            viewport.fitToModel();
+          }
+          else if (!location.hash && params.has('spread') && !ui.explode.disabled) {
+            const spacing = Number(params.get('spread'));
+            const storey = params.get('level');
+            const url = new URL(location.href);
+            url.searchParams.delete('spread');
+            url.searchParams.delete('level');
+            window.history.replaceState(window.history.state, '', url);
+            if (Number.isFinite(spacing) && spacing >= 0 && spacing <= 5) {
+              await separate(spacing);
+              if (storey && collectAllStoreys(state.summary).some(s => s.id === storey)) {
+                await selectEntity(storey);
+              }
+            }
+          }
           else if (!location.hash && params.has('floor')) {
             const storey = 'storey:' + params.get('floor');
             if (collectAllStoreys(state.summary).some(s => s.id === storey)) {
@@ -1373,6 +1610,10 @@ function bootstrap(): void {
     ui.bookmarks,
     () => ({
       pose: viewport.cameraPose(),
+      spread: spread ? {
+        pose: spread.pose, floor: spread.floor, gap: gap.valueAsNumber,
+        open: peel.getAttribute('aria-pressed') === 'true',
+      } : undefined,
       storey: state.storeyFilter,
       phase: state.phaseFilter,
       view: schedules.mode,
@@ -1387,6 +1628,7 @@ function bootstrap(): void {
       rebar: state.includeRebar,
     }),
     async v => {
+      assemble(false);
       const version = generation;
       sdkHandle?.sdk.setActiveTool('select');
       ui.showSettings(false);
@@ -1408,6 +1650,11 @@ function bootstrap(): void {
       state.showEdges = v.edges;
       viewport.setShowEdges(v.edges);
       cuts.restore(v.cuts ?? (v.axis ? [{axis:v.axis-1, position:v.cut!, flip:false}] : []));
+      if (v.spread && !ui.explode.disabled && !state.storeyFilter) {
+        gap.valueAsNumber = v.spread.gap;
+        peel.setAttribute('aria-pressed', String(v.spread.open));
+        spread = {pose:v.spread.pose, floor:v.spread.floor, layout:makeLayout()};
+      }
       setCameraUi(v.pose.mode);
       updateView();
       viewport.restoreCamera(v.pose);
@@ -1425,6 +1672,7 @@ function bootstrap(): void {
   ui.phaseSelect.setAttribute('aria-label', tx('Phase'));
   ui.svgStoreySelect.setAttribute('aria-label', tx('Plan storey'));
   ui.storeySelect.addEventListener('change', () => {
+    assemble(false);
     sdkHandle?.sdk.setActiveTool('select');
     void selectEntity(null);
     state.storeyFilter = ui.storeySelect.value;
@@ -1461,6 +1709,7 @@ function bootstrap(): void {
   function setEditing(on: boolean) {
     editing = on && Boolean(state.docId);
     ui.shell.classList.toggle('is-editing', editing);
+    viewport.setShowGrid(state.showGrid);
     ui.editMode.setAttribute('aria-pressed', String(editing));
     ui.editMode.disabled = !state.docId;
     const label = editing ? tx('Done editing') : tx('Edit model');
@@ -1620,6 +1869,73 @@ function bootstrap(): void {
     }
   };
 
+  async function openShowcase() {
+    const { docId, summary, revision, phaseFilter, storeyFilter, selectedEntityId } = state;
+    if (!docId || !summary || viewport.presentationOpen) return;
+    const abort = new AbortController();
+    const dialog = el('dialog', 'presentation-view floor-studio');
+    dialog.setAttribute('aria-label', tx('Showcase'));
+    const wait = el('div', 'presentation-wait');
+    const message = el('span', '', tx('Preparing presentation…'));
+    const back = button(tx('Back'), () => dialog.close());
+    wait.append(message, back);
+    dialog.append(wait);
+    dialog.onkeydown = (e) => e.stopPropagation();
+    dialog.onclose = () => {
+      abort.abort();
+      viewport.presentationOpen = false;
+      dialog.remove();
+    };
+    document.body.append(dialog);
+    viewport.presentationOpen = true;
+    dialog.showModal();
+    try {
+      const [studio, plan, report] = await Promise.all([
+        import('./edition/studio'),
+        loadRenderPlanFast(docId, {
+          phaseId: phaseFilter || undefined,
+          spaces: false,
+          openings: true,
+          grid: false,
+          includeRebar: false,
+        }),
+        getCoordination(docId, phaseFilter || undefined),
+      ]);
+      if (!dialog.open) return;
+      if (
+        state.docId !== docId ||
+        state.phaseFilter !== phaseFilter ||
+        [state.revision, summary.revision, report.revision, plan.revision].some((r) => r !== revision)
+      )
+        throw Error(tx('Model updated. Reopen this view on the current revision.'));
+      const floorId = storeyIndex(state.entities);
+      const selected = ui.svgBackdrop.classList.contains('open')
+        ? ui.svgStoreySelect.value
+        : (selectedEntityId && floorId(selectedEntityId)) || storeyFilter;
+      await studio.mount(
+        dialog,
+        {
+          docId,
+          plan,
+          report,
+          levels: collectAllStoreys(summary),
+          selected,
+          entities: state.entities,
+          project: summary.name,
+          phase: phaseFilter,
+          phaseName: phaseFilter ? name(phaseFilter) : '',
+        },
+        abort.signal,
+      );
+    } catch (error) {
+      if (!dialog.open) return;
+      abort.abort();
+      message.textContent = tx('Presentation unavailable · ') + String(error);
+      dialog.replaceChildren(wait);
+    }
+  }
+  ui.edition.onclick = () => void openShowcase();
+
   const primary = new Set<string>();
   const menu = commandMenu(query => {
     const commands: Action[] = (sdkHandle?.sdk.listTools() ?? []).filter(visibleTool).map(tool => ({
@@ -1642,6 +1958,10 @@ function bootstrap(): void {
     if(editing && !ui.room.disabled) add(tx('Add room'),'plan',()=>ui.room.click(),'rectangle walls floor');
     if (!ui.visualize.disabled)
       add(tx('Visualize'), 'visualize', () => ui.visualize.click(), 'OSM surroundings presentation street sunset light');
+    if (!ui.edition.disabled) {
+      add(tx('Showcase'), 'edition', () => ui.edition.click(), 'HTML export presentation подача презентация');
+      add(tx('Exploded view'), 'stack', () => ui.explode.click(), 'storeys floors этажи взрыв');
+    }
     add(tx('Floor plan'), 'plan', () => ui.svgModalBtn.click(), '2D SVG');
     add(tx('3D model'), 'model', () => ui.setPlanOpen(false));
     add(tx('Project overview'), 'details', () => ui.overview.click(), 'area quantities');
@@ -1801,6 +2121,7 @@ function bootstrap(): void {
       menu.refresh();
     },
     onActiveToolChange: id => {
+      if(id!=='select'&&id!=='pan')assemble();
       if (id === 'place' || id === 'route') {
         if (state.phaseFilter) {
           state.phaseFilter = '';
@@ -1850,6 +2171,7 @@ function bootstrap(): void {
     synchronized,
     () => ({mode:schedules.mode, phaseId:state.phaseFilter, storeyFilter:state.storeyFilter,
       cuts:cuts.read(), camera:viewport.cameraPose(), measurement:viewport.measurement,
+      exploded: spread ? { gapMeters:gap.valueAsNumber, openFacade:peel.getAttribute('aria-pressed')==='true' } : null,
       plan:ui.svgBackdrop.classList.contains('open')}), showToast, name);
   registerBaseTools(on => viewport.setPanMode(on));
   // Registered extensions join the create menu and command search.

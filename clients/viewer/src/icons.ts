@@ -1,5 +1,9 @@
 // SVG paths are application artwork only. Labels from the model and SDK stay in text nodes.
 const drawings: Record<string, string> = {
+  stack: '<path d="m2 6 10-4 10 4-10 4zM2 12l10 4 10-4M2 18l10 4 10-4"/>',
+  edition: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1Zm0 0v14M5 9h4M5 12h3"/>',
+  previous: '<path d="m15 6-6 6 6 6"/>',
+  next: '<path d="m9 6 6 6-6 6"/>',
   windowed: '<path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/>',
   fullscreen: '<path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
@@ -16,9 +20,9 @@ const drawings: Record<string, string> = {
   opening: '<path class="wash" d="m7 4 9 2v15l-9-2Z"/><path d="M4 20V3h15v17M2 21h5m9 0h6M13 13v1"/>',
   polygon: '<path class="wash" d="m4 8 9-5 8 7-3 10H7Z"/><g fill="white"><rect x="2.5" y="6.5" width="3" height="3" rx=".5"/><rect x="11.5" y="1.5" width="3" height="3" rx=".5"/><rect x="19.5" y="8.5" width="3" height="3" rx=".5"/><rect x="16.5" y="18.5" width="3" height="3" rx=".5"/><rect x="5.5" y="18.5" width="3" height="3" rx=".5"/></g>',
   move: '<path d="M12 2v20M2 12h20M9 5l3-3 3 3M5 9l-3 3 3 3m14-6 3 3-3 3M9 19l3 3 3-3"/>',
-  pushpull: '<path class="wash" d="m3 12 9-4 9 4v6l-9 4-9-4z"/><path d="m3 12 9 4 9-4m-9 4v6"/><path stroke="var(--blue)" d="M12 12V1.5M9 4.5l3-3 3 3"/>',
+  pushpull: '<path class="wash" d="m3 12 9-4 9 4v6l-9 4-9-4z"/><path d="m3 12 9 4 9-4m-9 4v6"/><path stroke="currentColor" d="M12 12V1.5M9 4.5l3-3 3 3"/>',
   place: '<path class="wash" d="M5 12V6q0-2 2-2h10q2 0 2 2v6M4 18V10q3 0 3 3v1h10v-1q0-3 3-3v8z"/><path d="M6 18v3m12-3v3"/>',
-  route: '<path d="M3 18h6q3 0 3-3V9q0-3 3-3h6"/><circle class="wash" cx="4" cy="18" r="2.4"/><circle class="wash" cx="20" cy="6" r="2.4"/><path stroke="var(--blue)" d="M7 4v6M4 7h6"/>',
+  route: '<path d="M3 18h6q3 0 3-3V9q0-3 3-3h6"/><circle class="wash" cx="4" cy="18" r="2.4"/><circle class="wash" cx="20" cy="6" r="2.4"/><path stroke="currentColor" d="M7 4v6M4 7h6"/>',
   tape: '<path class="wash" d="M2 16 16 2l6 6L8 22z"/><path d="m6 12 2 2m1-5 3 3m0-6 2 2"/>',
   more: '<path d="M4 12h.2M12 12h.2m7.8 0h.2" stroke-width="3.3"/>',
   model: '<path d="m3 7 9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5m-9 5v10"/>',

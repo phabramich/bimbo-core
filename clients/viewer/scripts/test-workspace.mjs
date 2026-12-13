@@ -161,9 +161,8 @@ try {
   await inspector.getByText('3.85 m', { exact: true }).waitFor();
   assert.equal(await selection(), 'wall:south');
   await button('Close panel').click();
-  await button('Fit model').click();
-
   await button('View settings').click();
+  await button('Fit model').click();
   await button('Structure view').click();
   assert.equal(await button('Structure view').getAttribute('aria-pressed'), 'true');
   await button('Model view').click();

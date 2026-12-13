@@ -34,7 +34,7 @@
 }
 .plugin-tabs [aria-pressed='true'] {
   background: white;
-  color: var(--blue);
+  color: var(--accent);
   box-shadow: 0 1px 3px #162b481c;
   font-weight: 600;
 }
@@ -91,7 +91,7 @@
   margin-right: auto;
 }
 .plugin-controls .btn:nth-child(2) {
-  color: var(--blue);
+  color: var(--accent);
 }
 .plugin-row {
   display: flex;
@@ -181,7 +181,7 @@
 }
 .plugin-field output {
   float: right;
-  color: var(--blue);
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 .pick-field .btn:first-child {
@@ -190,7 +190,7 @@
   display: block;
   text-overflow: ellipsis;
   overflow: hidden;
-  color: var(--blue);
+  color: var(--accent);
 }
 .plugin-command {
   white-space: normal;
@@ -198,11 +198,11 @@
 }
 :nth-child(1 of .plugin-command:not([hidden])) {
   border: 0;
-  background: var(--blue);
+  background: var(--strong);
   color: white;
 }
 :nth-child(1 of .plugin-command:not([hidden])):hover {
-  background: #164cab;
+  background: #42454e;
 }
 .plugin-results:not(:empty) {
   border-top: 1px solid var(--line);
@@ -245,7 +245,7 @@
   font-weight: 600;
 }
 button.plugin-output span {
-  color: var(--blue);
+  color: var(--accent);
 }
 .plugin-proposal {
   margin: 14px 0;

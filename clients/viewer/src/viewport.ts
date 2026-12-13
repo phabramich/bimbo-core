@@ -1,6 +1,7 @@
 import { Axis, Snap, SnapIndex, type WorkPlane, type Pick } from './snapping';
 import { t as tx } from './i18n';
 import type { Cut } from './sections';
+import type { Layout } from './edition/layout';
 import { Display, roomColor } from './coordination';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -15,14 +16,15 @@ import {
   type RenderMesh,
   type RenderPlan,
   type RoomRow,
+  type StoreyOverview,
 } from './api';
 
 // Configure Three.js for BIMbo Z-up world coordinates (zero axis swapping).
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
-const selectionColor = '#2262dc';
+const selectionColor = '#2198ed';
 const edgeColor = '#2c3745';
-const edgeOpacity = 0.52;
+const edgeOpacity = 0.34;
 
 export type CameraMode = 'perspective' | 'orthographic';
 export type ViewPreset = 'iso' | 'top' | 'front' | 'rear' | 'left' | 'right';
@@ -54,6 +56,7 @@ export interface PreviewLine {
 
 export interface ViewportCallbacks {
   onSelectEntity: (entityId: string | null) => void;
+  beforeAuthoring?: () => void;
 }
 
 type ActivePick =
@@ -179,7 +182,7 @@ export class BimViewport {
   private readonly sun = new THREE.DirectionalLight('#fff8ed', 1.78);
   private readonly ground = new THREE.Mesh(
     new THREE.PlaneGeometry(1, 1),
-    new THREE.ShadowMaterial({ color: '#334761', opacity: 0.15, depthWrite: false }),
+    new THREE.ShadowMaterial({ color: '#334761', opacity: 0.09, depthWrite: false }),
   );
   private hasBuilding = false;
   private cuts: THREE.Plane[] = [];
@@ -189,6 +192,11 @@ export class BimViewport {
   private resizeObserver: ResizeObserver;
   private hasInitialFit = false;
   private fittedPreset: ViewPreset | null = null;
+  private layout: Layout | null = null;
+  private originalEdges?: Float32Array;
+  private readonly restZ = new WeakMap<THREE.Object3D, number>();
+  private readonly floorTags = new Map<string, { button: HTMLButtonElement; point: THREE.Vector3 }>();
+  private floorCamera = '';
   private readonly clock = new THREE.Clock();
 
   constructor(container: HTMLElement, callbacks: ViewportCallbacks) {
@@ -196,9 +204,8 @@ export class BimViewport {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#f4f6f8');
-
     this.renderer = new THREE.WebGLRenderer({
+      alpha: true,
       antialias: true,
       powerPreference: 'high-performance',
     });
@@ -329,9 +336,9 @@ export class BimViewport {
   }
 
   private setupStudioEnvironment(): void {
-    const hemi = new THREE.HemisphereLight('#f8fbff', '#d2dbe5', 1.65);
+    const hemi = new THREE.HemisphereLight('#fafbff', '#eee9e4', 1.9);
     hemi.position.set(0, 0, 1);
-    const fill = new THREE.DirectionalLight('#e2efff', 0.48);
+    const fill = new THREE.DirectionalLight('#eef5ff', 0.74);
     fill.position.set(4, 3, 2);
     this.sun.position.set(-0.4, -0.55, 1);
     this.sun.castShadow = true;
@@ -346,7 +353,7 @@ export class BimViewport {
     grid.rotation.x = Math.PI / 2;
     grid.material.transparent = true;
     grid.material.depthWrite = false;
-    grid.material.opacity = 0.38;
+    grid.material.opacity = 0.14;
     grid.renderOrder = -1;
     this.studio.add(grid);
     this.scene.add(this.studio);
@@ -421,6 +428,7 @@ export class BimViewport {
     this.controls.update();
     this.renderer.render(this.scene, this.activeCamera);
     this.projectRooms();
+    this.projectFloors();
   };
 
   setCameraMode(mode: CameraMode): void {
@@ -481,16 +489,15 @@ export class BimViewport {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
-    if (pose.mode === 'orthographic') {
-      const half = pose.halfHeight;
-      const cam = this.orthoCamera;
-      cam.top = half;
-      cam.bottom = -half;
-      cam.right = half * this.perspCamera.aspect;
-      cam.left = -cam.right;
-      cam.zoom = 1;
-      cam.updateProjectionMatrix();
-    }
+    // Keep the stored framing for the next projection switch as well.
+    const half = pose.halfHeight;
+    const cam = this.orthoCamera;
+    cam.top = half;
+    cam.bottom = -half;
+    cam.right = half * this.perspCamera.aspect;
+    cam.left = -cam.right;
+    cam.zoom = 1;
+    cam.updateProjectionMatrix();
     this.controls.target.fromArray(pose.target);
     this.activeCamera.position.fromArray(pose.position);
     this.controls.update();
@@ -543,7 +550,9 @@ export class BimViewport {
   setShowGrid(show: boolean): void {
     this.showGrid = show;
     this.gridLinesGroup.visible = show;
-    this.studio.visible = show && !this.workPlane.children.length;
+    const background = show && !this.workPlane.children.length;
+    this.studio.visible = background && !!this.container.closest('.is-editing');
+    this.container.classList.toggle('dotted', background && !this.studio.visible);
   }
 
   setShowClashes(show: boolean): void {
@@ -579,7 +588,7 @@ export class BimViewport {
       if (!room || !mesh.visible) continue;
       material.color.set(roomColor(room, zone));
       material.opacity = 0.48;
-      const box = mesh.geometry.boundingBox as THREE.Box3;
+      const box = (mesh.geometry.boundingBox as THREE.Box3).clone().translate(mesh.position);
       const center = box.getCenter(new THREE.Vector3());
       this.roomTags.push({ room, center, box, tag: null });
     }
@@ -660,7 +669,7 @@ export class BimViewport {
     });
     this.renderer.clippingPlanes = this.cuts;
     this.projectDimension();
-    this.ground.visible = this.hasBuilding && !this.cuts.length;
+    this.ground.visible = this.hasBuilding && !this.cuts.length && !this.layout;
   }
 
   private isSolid(id: string): boolean {
@@ -687,7 +696,7 @@ export class BimViewport {
         }
       }
     }
-    this.ground.visible = this.hasBuilding && !this.cuts.length;
+    this.ground.visible = this.hasBuilding && !this.cuts.length && !this.layout;
     for (const [id, objects] of this.entityObjects) {
       const visible = this.isSolid(id);
       for (const object of objects) object.visible = visible;
@@ -730,7 +739,109 @@ export class BimViewport {
     this.applySelectionHighlight(this.selectedEntityId);
   }
 
+  // Authoring coordinates and batch geometry are immutable during storey separation.
+  // Only packed edge lines need an unshifted buffer because they share one draw call.
+  setLayout(next: Layout | null, levels: StoreyOverview[] = []) {
+    if (this.layout === next) return;
+    this.layout = next;
+    this.snapIndex.reset();
+    const transform = new THREE.Matrix4();
+    for (const batch of this.meshBatches.values()) {
+      for (const [id, parts] of batch.partsByEntity) {
+        transform.makeTranslation(0, 0, this.lift(id));
+        for (const part of parts) batch.mesh.setMatrixAt(part.instanceId, transform);
+      }
+    }
+    for (const [id, objects] of this.entityObjects) {
+      for (const obj of objects) {
+        const base = this.restZ.get(obj) ?? (obj.matrixAutoUpdate ? obj.position.z : obj.matrix.elements[14]);
+        this.restZ.set(obj, base);
+        if (obj.matrixAutoUpdate) obj.position.z = base + this.lift(id);
+        else obj.matrix.elements[14] = base + this.lift(id);
+        obj.updateMatrixWorld(true);
+      }
+    }
+    const edge = this.edgeBatch;
+    if (edge) {
+      const rest = this.originalEdges ?? edge.positions.slice(0, edge.nextVertex * 3);
+      for (const [id, parts] of edge.partsByEntity) {
+        const dz = this.lift(id);
+        for (const p of parts)
+          for (let j = p.start * 3 + 2; j < (p.start + p.vertexCount) * 3; j += 3)
+            edge.positions[j] = rest[j]! + dz;
+      }
+      const attr = edge.geometry.getAttribute('position') as THREE.BufferAttribute;
+      attr.clearUpdateRanges();
+      attr.needsUpdate = true;
+      this.originalEdges = next ? rest : undefined;
+    }
+    this.updateBatchBounds();
+    this.renderer.shadowMap.needsUpdate = true;
+    for (const tag of this.floorTags.values()) tag.button.remove();
+    this.floorTags.clear();
+    this.floorCamera = '';
+    if (next) {
+      const boxes = new Map<string, THREE.Box3>();
+      for (const [id, type] of this.types) {
+        const floor = next.floorOf(id);
+        if (!floor || type.startsWith('Mep') || type === 'Space') continue;
+        const b = this.computeEntityBox(id);
+        if (b) boxes.set(floor, (boxes.get(floor) ?? new THREE.Box3()).union(b));
+      }
+      for (const [i, s] of levels.entries()) {
+        const box = boxes.get(s.id);
+        if (!box) continue;
+        const point = box.min.clone();
+        point.z = s.elevation + this.lift(s.id) + s.height * 0.45;
+        const button = document.createElement('button');
+        button.textContent =
+          s.name.match(/^-?\d+(?=\s|$)/)?.[0]?.padStart(2, '0') ?? String(i + 1).padStart(2, '0');
+        button.className = 'level-flag';
+        button.title = s.name;
+        button.setAttribute('aria-label', s.name);
+        button.onclick = () => this.callbacks.onSelectEntity(s.id);
+        this.container.append(button);
+        this.floorTags.set(s.id, { button, point });
+      }
+    }
+    this.markFloor();
+  }
+
+  private lift(id: string) {
+    return this.layout?.offsets.get(id) ?? 0;
+  }
+  private markFloor() {
+    const floor = this.layout?.floorOf(this.selectedEntityId ?? '');
+    for (const [id, tag] of this.floorTags) tag.button.setAttribute('aria-pressed', String(floor === id));
+  }
+  private projectFloors() {
+    if (!this.floorTags.size) return;
+    const camera = this.activeCamera;
+    const w = this.container.clientWidth,
+      h = this.container.clientHeight;
+    const key = camera.matrixWorld.elements.join() + camera.projectionMatrix.elements.join() + w + '/' + h;
+    if (this.floorCamera === key) return;
+    this.floorCamera = key;
+    const used: number[] = [];
+    for (const { button, point } of this.floorTags.values()) {
+      const p = point.clone().project(camera);
+      const x = ((p.x + 1) * w) / 2,
+        y = ((1 - p.y) * h) / 2;
+      button.hidden =
+        Math.abs(p.z) > 1 ||
+        x < 15 ||
+        x > w ||
+        y < 65 ||
+        y > h - 65 ||
+        used.some((v) => Math.abs(v - y) < 25);
+      if (button.hidden) continue;
+      used.push(y);
+      button.style.transform = 'translate(' + Math.max(6, x - 57) + 'px,' + (y - 12) + 'px)';
+    }
+  }
+
   async applyRenderPlan(plan: RenderPlan): Promise<void> {
+    this.setLayout(null);
     this.snapIndex.reset();
     const seq = ++this.applySeq;
 
@@ -776,6 +887,7 @@ export class BimViewport {
   }
 
   async applyRenderPlanDelta(plan: RenderPlan, affectedEntityIds: string[]): Promise<void> {
+    this.setLayout(null);
     this.snapIndex.reset();
     const seq = ++this.applySeq;
     this.clearHighlights();
@@ -839,7 +951,7 @@ export class BimViewport {
         color: '#ef4444',
       });
       const core = new THREE.Mesh(coreGeo.clone(), coreMat);
-      core.position.set(clash.point[0], clash.point[1], clash.point[2]);
+      core.position.set(clash.point[0], clash.point[1], clash.point[2] + this.lift(clash.entityA));
       core.userData.entityId = clash.entityA;
       core.userData.clashIndex = idx;
 
@@ -863,6 +975,7 @@ export class BimViewport {
 
   setSelectedEntity(entityId: string | null): void {
     this.selectedEntityId = entityId;
+    this.markFloor();
     this.applySelectionHighlight(entityId);
   }
 
@@ -897,7 +1010,11 @@ export class BimViewport {
               ? new THREE.Vector3(-1, 0, 0)
               : preset === 'right'
                 ? new THREE.Vector3(1, 0, 0)
-                : new THREE.Vector3(0.57, -0.82, 0.85);
+                : this.layout
+                  ? this.layout.alongY
+                    ? new THREE.Vector3(0.83, -0.56, 0.32)
+                    : new THREE.Vector3(0.56, -0.83, 0.32)
+                  : new THREE.Vector3(0.57, -0.82, 0.85);
     back.normalize();
     const right = new THREE.Vector3(-back.y, back.x, 0).normalize();
     const up = back.clone().cross(right);
@@ -948,9 +1065,9 @@ export class BimViewport {
     this.fittedPreset = preset;
   }
 
-  focusPoint(pt: Point3, distance = 4.5): void {
+  focusPoint(pt: Point3, distance = 4.5, entityId?: string): void {
     this.fittedPreset = null;
-    const target = new THREE.Vector3(pt[0], pt[1], pt[2]);
+    const target = new THREE.Vector3(pt[0], pt[1], pt[2] + (entityId ? this.lift(entityId) : 0));
     const dir = this.activeCamera.position.clone().sub(this.controls.target);
     if (dir.lengthSq() < 1e-6) {
       dir.set(1, -1, 0.8);
@@ -1049,6 +1166,7 @@ export class BimViewport {
     onHover?: (pt: Point3) => void,
     draft: Point3[] = [],
   ): Promise<Point3 | null> {
+    this.callbacks.beforeAuthoring?.();
     this.cancelActivePick();
     return new Promise((resolve) => {
       const work = typeof plane === 'number' ? { axis: Axis.Z, position: plane } : plane;
@@ -1064,6 +1182,7 @@ export class BimViewport {
   }
 
   setPreviewLines(lines: PreviewLine[]): void {
+    if (lines.length && this.layout) this.callbacks.beforeAuthoring?.();
     this.disposeGroup(this.previewLinesGroup);
     for (const line of lines) {
       const rawPts: Point3[] = line.points
@@ -1108,6 +1227,7 @@ export class BimViewport {
   }
 
   setPreview(meshes: PreviewMesh[]): void {
+    if (meshes.length && this.layout) this.callbacks.beforeAuthoring?.();
     this.clearPreview();
     for (const m of meshes) {
       const vertCount = m.positions.length;
@@ -1779,7 +1899,7 @@ export class BimViewport {
       .multiplyScalar(step)
       .setComponent(axis, position);
     this.workPlane.add(grid, fill);
-    this.studio.visible = false;
+    this.setShowGrid(this.showGrid);
     this.cursorLabel.textContent =
       ['YZ', 'XZ', 'XY'][axis] +
       ' · ' +
@@ -1801,7 +1921,7 @@ export class BimViewport {
   private clearPlane() {
     this.hideCursor();
     this.disposeGroup(this.workPlane);
-    this.studio.visible = this.showGrid;
+    this.setShowGrid(this.showGrid);
   }
 
   private cancelActivePick(): void {
@@ -1857,7 +1977,8 @@ export class BimViewport {
     const plane = new THREE.Plane(new THREE.Vector3().setComponent(axis, 1), -position);
     const hit = this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
     if (!hit) return null;
-    const point = hit.toArray();
+    // Intersecting a ray can leave a residual on the fixed coordinate.
+    const point = hit.setComponent(axis, position).toArray();
     let kind = Snap.Plane;
     if (this.snapToGrid && !e.altKey) {
       for (let i = 0; i < 3; i++) if (i !== axis) point[i] = Math.round(point[i]! * 10) / 10;
@@ -2044,6 +2165,21 @@ export class BimViewport {
     this.clearHighlights();
     if (!entityId || !this.selectable(entityId)) return;
 
+    // A storey has no mesh of its own. Trace it with its visible slabs.
+    if (this.layout?.floorOf(entityId) === entityId) {
+      const tint = new THREE.Color(selectionColor);
+      for (const [id, type] of this.types) {
+        if (type !== 'Slab' || this.layout.floorOf(id) !== entityId || !this.selectable(id)) continue;
+        for (const batch of this.meshBatches.values()) {
+          for (const part of batch.partsByEntity.get(id) ?? []) {
+            batch.mesh.setColorAt(part.instanceId, tint);
+            this.batchHighlights.push({ batch, part });
+          }
+        }
+      }
+      return;
+    }
+
     const combinedBox = new THREE.Box3();
     let found = false;
 
@@ -2080,6 +2216,8 @@ export class BimViewport {
       for (const part of parts) {
         const partBox = batch.mesh.getBoundingBoxAt(part.geometryId, new THREE.Box3());
         if (partBox && !partBox.isEmpty()) {
+          partBox.min.z += this.lift(entityId);
+          partBox.max.z += this.lift(entityId);
           combinedBox.union(partBox);
         }
         batch.mesh.setColorAt(part.instanceId, highlightColor);
@@ -2107,6 +2245,8 @@ export class BimViewport {
       for (const part of parts) {
         const partBox = batch.mesh.getBoundingBoxAt(part.geometryId, new THREE.Box3());
         if (partBox && !partBox.isEmpty()) {
+          partBox.min.z += this.lift(entityId);
+          partBox.max.z += this.lift(entityId);
           box.union(partBox);
           found = true;
         }

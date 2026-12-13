@@ -37,7 +37,7 @@ function surface(m: RenderMesh) {
   return g;
 }
 
-export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps, fittings: ReadonlySet<string>) {
+export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps | null, fittings: ReadonlySet<string>) {
   const root = new T.Group(),
     services = new T.Group(),
     bounds = new T.Box3(),
@@ -93,11 +93,11 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
         const isBrick = palette === Finish.Brick || (palette === Finish.Original && category === 'brick');
         const cladding = palette === Finish.Graphite || palette === Finish.Stone;
         const tex = isBrick
-          ? maps.brick
+            ? maps?.brick
           : cladding
-            ? maps.cladding
+              ? maps?.cladding
             : category === 'concrete'
-              ? maps.paving
+                ? maps?.paving
               : undefined;
         mat.color.copy(original);
         if (palette === Finish.Brick) mat.color.set('#eea17a');

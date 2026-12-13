@@ -20,7 +20,9 @@ The [light workspace](docs/journal/2026-12-12-modeling-workspace.md) opens to th
 
 ### Review a model with an agent
 
-The compact toolbar has **Select** (V), **Pan** (H), **Tape** (T) and **Sections**. Find **Checks** beside **Browse** or in the sidebar. Click an active tool again to hide or reopen its right-hand settings without losing points. Use **Alt** to bypass snapping. Save the camera and cuts together in **View settings**. The **BIMbo** menu contains project overview and refresh, command search, full screen where supported, and the language selector. Switching languages reloads the document. Finish any drawing tool first.
+The compact toolbar has **Select** (V), **Pan** (H), **Tape** (T), **Sections** and **Exploded view**. Find **Checks** beside **Browse** or in the sidebar. Click an active tool again to hide or reopen its right-hand settings without losing points. Use **Alt** to bypass snapping. **View settings** contains zoom, fit, camera presets and saved views. The **BIMbo** menu contains project overview and refresh, command search, full screen where supported, and the language selector. Switching languages reloads the document. Finish any drawing tool first.
+
+Toggle **Exploded view** to separate storeys on the same canvas. Adjust the extra spacing between levels from 0 to 5 m, or toggle **Open facade**. Pick a level number for its rooms and plan. Pick an object to locate it on the mini-plan. Toggle the stack again to return to the original camera and storey filter. Measurement and drawing automatically restore model coordinates.
 
 Open **WebMCP** to review recent edits or grant write access to the current project in this tab. The architect can stay in view mode. Edits save immediately. Changing projects or reloading revokes access. A compatible agent can use the native browser tools, or an automation client in the same page can use `window.bimbo.agent`. See [tool contracts, examples, limitations and verification](docs/journal/2026-12-13-review.md).
 
@@ -31,6 +33,8 @@ Click the puzzle icon for **My tools**. Try **Room areas**, **Wall height** or *
 The agent's model write permission is independent. A plugin action can propose a change. Review the affected objects before applying it. See [the plugin guide, WebMCP API and verification](docs/journal/2026-12-13-plugins.md).
 
 ### Present a model
+
+Choose **Showcase → Download HTML** for a [standalone presentation](docs/journal/2026-12-13-islands.md) of all storeys in the current phase. The file opens offline. Use the arrow keys to browse storeys and switch between cutaway, facade, floor plan and separated levels. Drag to pan, scroll to zoom, press **0** to reset and use the browser's print command for the current sheet. Anyone with the file can see the drawings, project and room names and calculated areas.
 
 Choose **Visualize** for a [read-only architectural view](docs/journal/2026-12-13-presentation.md). Try **Street** at **Sunset**, switch to **District** to see the neighbourhood, or press **F** to hide the controls. Copy the address to reopen the same camera preset and light. **Back** returns to the workspace with your draft intact.
 

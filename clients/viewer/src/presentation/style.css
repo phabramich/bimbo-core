@@ -72,8 +72,8 @@
   color: #435164;
 }
 .presentation-options .btn[aria-pressed='true'] {
-  background: #223c51;
-  color: white;
+  background: var(--active);
+  color: var(--ink);
 }
 .presentation-light .btn::before {
   content: '';
@@ -141,7 +141,7 @@
 }
 .presentation-slider input {
   width: 52%;
-  accent-color: #395775;
+  accent-color: var(--accent);
 }
 .presentation-toggle {
   margin: 6px 0;
@@ -176,7 +176,7 @@
   padding-inline: 5px;
 }
 .presentation-actions .btn:first-child {
-  background: #2365c9;
+  background: var(--strong);
   color: white;
 }
 .presentation-note {
@@ -185,7 +185,7 @@
 }
 .presentation-map-info {
   font-size: 13px;
-  color: #245481;
+  color: var(--accent);
 }
 .presentation-credit {
   bottom: 18px;
