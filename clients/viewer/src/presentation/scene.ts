@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { EntityRecord, RenderPlan } from '../api';
@@ -66,6 +67,7 @@ export function studio(
   materials: EntityRecord[],
   signal: AbortSignal,
   notice: (msg: string) => void,
+  fittings: ReadonlySet<string>,
 ) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(42, 1, 0.08, 4000);
@@ -76,7 +78,7 @@ export function studio(
     dirty = true;
   };
   const maps = textures(manager);
-  const model = building(plan, materials, maps);
+  const model = building(plan, materials, maps, fittings);
   const renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(1.7, devicePixelRatio));
   renderer.toneMapping = T.ACESFilmicToneMapping;
@@ -85,6 +87,7 @@ export function studio(
   renderer.shadowMap.autoUpdate = false;
   host.append(renderer.domElement);
   const controls = new OrbitControls(camera, renderer.domElement);
+  controls.zoomToCursor = true;
   controls.enableDamping = true;
   controls.dampingFactor = 0.1;
   const defaultMaxPolar = Math.PI * 0.512;
@@ -167,7 +170,7 @@ export function studio(
         dirty = true;
       })
       .catch(() => {
-        if (!signal.aborted) notice('Sky unavailable · using ambient light');
+        if (!signal.aborted) notice(tx('Sky unavailable · using ambient light'));
       });
   };
   function shot(view: Shot) {

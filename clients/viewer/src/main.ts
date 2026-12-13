@@ -1,3 +1,7 @@
+import {connectAgent} from './webmcp';
+import { createPlugins } from './plugins';
+import {sections} from './sections';
+import {language,t as tx} from './i18n';
 import './style.css';
 import { savedViews } from './views';
 import { properties } from './properties';
@@ -43,8 +47,10 @@ import {
   type WsConnectionStatus,
 } from './api';
 import { BimViewport, type CameraMode } from './viewport';
-import { createBimboSdk, commitIntent, type BimboSdkHandle } from './sdk';
+import { createBimboSdk, commitIntent, isReviewTool, type BimboSdkHandle } from './sdk';
 import { registerBaseTools } from './tools';
+import { canMove } from './tools/move';
+import { PUSHPULL_TYPES } from './tools/pushpull';
 
 interface AppState {
   docs: DocumentSummary[];
@@ -133,8 +139,9 @@ function bootstrap(): void {
   let activeRenderOptionsKey: string | null = null;
 
   let editing = false;
+  let editingSelection: string | null = null;
   let local = { revision: -1, undo: 0, redo: 0 };
-  const visibleTool = (tool: { id: string }) => editing || ['select', 'tape'].includes(tool.id);
+  const visibleTool = (tool: { id: string }) => editing || isReviewTool(tool.id);
   let sdkHandle: BimboSdkHandle | null = null;
 
   const loadRenderPlanFast = async (
@@ -165,7 +172,7 @@ function bootstrap(): void {
   };
   const writeHud = () => {
     if (!state.docId) {
-      ui.hudEl.textContent = 'Z-UP · No document selected';
+      ui.hudEl.textContent = 'Z-UP · ' + tx('No document selected');
       return;
     }
     const sceneStats = viewport.getSceneStats();
@@ -173,8 +180,8 @@ function bootstrap(): void {
     const insts = sceneStats.instances;
     const lines = sceneStats.lines;
     const drawCalls = sceneStats.drawCalls;
-    const sel = state.selectedEntityId ? ` · sel: ${state.selectedEntityId}` : '';
-    ui.hudEl.textContent = `Z-UP · ${meshes} meshes · ${insts} inst · ${lines} axes · ${drawCalls} calls${sel}`;
+    const sel = state.selectedEntityId ? ` · ${state.selectedEntityId}` : '';
+    ui.hudEl.textContent = `Z-UP · ${meshes} ${tx('meshes')} · ${insts} ${tx('inst')} · ${lines} ${tx('axes')} · ${drawCalls} ${tx('calls')}${sel}`;
   };
 
   const viewport = new BimViewport(ui.viewportHost, {
@@ -191,32 +198,14 @@ function bootstrap(): void {
     focus: ids => viewport.focusEntities(ids),
     select: id => void selectEntity(id),
   });
-  ui.viewBar.append(schedules.view, schedules.context);
+  ui.viewBar.append(schedules.context);
   ui.treeHdr.append(schedules.tabs);
   ui.treeSec.insertBefore(schedules.controls, ui.treeHost);
-  const section = (reset = false) => {
-    const bounds = viewport.getBounds();
-    const axis = ui.cutAxis.selectedIndex - 1;
-    const min = bounds?.min[axis];
-    const max = bounds?.max[axis];
-    const range = ui.cutPosition;
-    range.hidden = min === undefined || max === undefined;
-    if (min === undefined || max === undefined) {
-      ui.cutValue.value = '';
-      viewport.setSection(-1, 0);
-      return;
-    }
-    range.min = String(min);
-    range.max = String(max);
-    if (reset) range.value = String((min + max) / 2);
-    ui.cutValue.value = range.valueAsNumber.toFixed(2) + ' m';
-    viewport.setSection(axis, range.valueAsNumber);
+  const cuts = sections(ui.sections,ui.sectionButton,viewport,() => updateView());
+  for(const [mode,button] of ui.modesByView) button.onclick=()=>{
+    schedules.view.value=mode;
+    schedules.view.dispatchEvent(new Event('change'));
   };
-  ui.cutAxis.onchange = () => {
-    section(true);
-    updateView();
-  };
-  ui.cutPosition.oninput = () => section();
   ui.compass.onclick = () => viewport.setViewPreset('iso');
   ui.closer.onclick = () => viewport.zoomBy(1.25);
   ui.farther.onclick = () => viewport.zoomBy(0.8);
@@ -247,7 +236,7 @@ function bootstrap(): void {
       needsPlanReload: boolean;
     }> = [
       {
-        label: 'Spaces',
+        label: tx('Spaces'),
         get: () => state.showSpaces || schedules.mode === View.Rooms,
         set: (v) => {
           state.showSpaces = v;
@@ -258,7 +247,7 @@ function bootstrap(): void {
         needsPlanReload: false,
       },
       {
-        label: 'Grid',
+        label: tx('Grid'),
         get: () => state.showGrid,
         set: (v) => {
           state.showGrid = v;
@@ -267,7 +256,7 @@ function bootstrap(): void {
         needsPlanReload: false,
       },
       {
-        label: 'Rebar',
+        label: tx('Rebar'),
         get: () => state.includeRebar,
         set: (v) => {
           state.includeRebar = v;
@@ -275,7 +264,7 @@ function bootstrap(): void {
         needsPlanReload: true,
       },
       {
-        label: 'Clashes',
+        label: tx('Clashes'),
         get: () => state.showClashes,
         set: (v) => {
           state.showClashes = v;
@@ -284,7 +273,7 @@ function bootstrap(): void {
         needsPlanReload: false,
       },
       {
-        label: 'Edges',
+        label: tx('Edges'),
         get: () => state.showEdges,
         set: (v) => {
           state.showEdges = v;
@@ -321,7 +310,7 @@ function bootstrap(): void {
     ui.empty.hidden = state.docs.length > 0;
     if (!state.docs.length) emptyWorkspace(false);
     if (state.docs.length === 0) {
-      const opt = el('option', undefined, '(no documents)');
+      const opt = el('option', undefined, tx('(no documents)'));
       opt.value = '';
       ui.docSelect.append(opt);
       ui.docSelect.disabled = true;
@@ -341,14 +330,14 @@ function bootstrap(): void {
   const renderStoreyAndPhaseFilters = () => {
     const storeys = collectAllStoreys(state.summary);
     ui.storeySelect.replaceChildren();
-    const allOpt = el('option', undefined, 'All storeys');
+    const allOpt = el('option', undefined, tx('All storeys'));
     allOpt.value = '';
     ui.storeySelect.append(allOpt);
     for (const st of storeys) {
       const opt = el(
         'option',
         undefined,
-        st.name + ' · ' + formatNum(st.elevation) + ' m',
+        st.name + ' · ' + formatNum(st.elevation) + tx(' m'),
       );
       opt.value = st.id;
       if (st.id === state.storeyFilter) opt.selected = true;
@@ -361,7 +350,7 @@ function bootstrap(): void {
 
     ui.phaseSelect.hidden = state.phases.length === 0;
     ui.phaseSelect.replaceChildren();
-    const allPhase = el('option', undefined, 'All phases');
+    const allPhase = el('option', undefined, tx('All phases'));
     allPhase.value = '';
     ui.phaseSelect.append(allPhase);
     for (const ph of state.phases) {
@@ -381,7 +370,7 @@ function bootstrap(): void {
     schedules.render(ui.treeHost, state.storeyFilter, state.selectedEntityId);
     if (schedules.tab !== Tab.Tree) return;
     if (state.entities.length === 0) {
-      ui.treeHost.append(el('div', 'empty-hint', 'No entities in document.'));
+      ui.treeHost.append(el('div', 'empty-hint', tx('No entities in document.')));
       return;
     }
 
@@ -394,7 +383,7 @@ function bootstrap(): void {
           e.type.toLowerCase().includes(q),
       );
       if (matches.length === 0) {
-        ui.treeHost.append(el('div', 'empty-hint', 'No matching entities.'));
+        ui.treeHost.append(el('div', 'empty-hint', tx('No matching entities.')));
         return;
       }
       for (const item of matches.slice(0, 300)) {
@@ -478,7 +467,7 @@ function bootstrap(): void {
       });
     }
 
-    const typeSpan = el('span', 'tree-type', item.type);
+    const typeSpan = el('span', 'tree-type', words(item.type));
     const nameSpan = el('span', 'tree-name', item.name || item.id);
     nameSpan.title = `${item.type} · ${item.name} (${item.id})`;
 
@@ -500,11 +489,11 @@ function bootstrap(): void {
 
     if (!state.selectedEntityId) {
       const { rooms, systems } = schedules.report;
-      const title = el('div', 'project-title', state.summary?.name || 'No document');
+      const title = el('div', 'project-title', state.summary?.name || tx('No document'));
       ui.inspectorHost.append(title);
       if (state.summary) {
         const counts = [state.summary.buildings.length, collectAllStoreys(state.summary).length, rooms.length]
-          .map((n, i) => n + ' ' + ['building', 'storey', 'room'][i] + (n === 1 ? '' : 's'));
+          .map((n, i) => language==='ru' ? ['Зданий','Этажей','Помещений'][i]+' '+n : n + ' ' + ['building', 'storey', 'room'][i] + (n === 1 ? '' : 's'));
         const open = systems.reduce((total, s) => total + s.openEndIds.length, 0);
         ui.inspectorHost.append(el('div', 'summary-line', counts.join(' · ')));
         const programs = new Map<string, number>();
@@ -512,24 +501,24 @@ function bootstrap(): void {
           programs.set(room.function, (programs.get(room.function) ?? 0) + room.areaM2);
         }
         const total = rooms.reduce((sum, r) => sum + r.areaM2, 0);
-        if (total) ui.inspectorHost.append(el('div', 'group-title', 'Project area by use'));
+        if (total) ui.inspectorHost.append(el('div', 'group-title', tx('Project area by use')));
         for (const [use, area] of [...programs].sort((a,b) => b[1]-a[1])) {
           const line = el('div', 'program');
           const bar = el('span');
           bar.style.backgroundColor = useColor(use);
           bar.style.width = (100 * area / total) + '%';
-          line.append(el('span', '', use), el('span', 'measure', area.toFixed(2) + ' m²'), bar);
+          line.append(el('span', '', words(use)), el('span', 'measure', area.toFixed(2) + tx(' m²')), bar);
           ui.inspectorHost.append(line);
         }
-        if (systems.length) ui.inspectorHost.append(el('div', 'group-title', 'Engineering'),
-          el('div', 'summary-line', systems.length + ' systems · ' + open + ' open ends'));
+        if (systems.length) ui.inspectorHost.append(el('div', 'group-title', tx('Engineering')),
+          el('div', 'summary-line', systems.length + tx(' systems · ') + open + tx(' open ends')));
       }
       return;
     }
 
     if (!state.inspected) {
       ui.inspectorHost.append(
-        el('div', 'empty-hint', 'Loading details…'),
+        el('div', 'empty-hint', tx('Loading details…')),
       );
       return;
     }
@@ -547,19 +536,19 @@ function bootstrap(): void {
     };
     const planOpen = ui.svgBackdrop.classList.contains('open');
     const floor = floorId(entity.id);
-    const focusBtn = el('button', 'btn', 'Focus');
+    const focusBtn = el('button', 'btn', tx('Focus'));
     focusBtn.addEventListener('click', () => {
       if (ui.svgBackdrop.classList.contains('open')) {
-        if (!sheet.focus(entity.id)) showToast('Object is outside this plan or on a hidden layer.');
+        if (!sheet.focus(entity.id)) showToast(tx('Object is outside this plan or on a hidden layer.'));
         return;
       }
       const system = schedules.report.systems.find(s => s.id === entity.id);
       viewport.focusEntities(system ? members(system) : [entity.id]);
     });
-    const typeLabel = entity.type === 'Space' ? 'Room' : words(entity.type).replace('Mep ', 'MEP ');
+    const typeLabel = entity.type === 'Space' ? tx('Room') : words(entity.type).replace('Mep ', 'MEP ');
     badgeRow.append(el('span', 'type-pill', typeLabel), focusBtn);
     if (floor && !['Storey','Roof'].includes(entity.type)) {
-      const locate = el('button','btn',planOpen ? 'See in 3D' : 'On plan');
+      const locate = el('button','btn',planOpen ? tx('See in 3D') : tx('On plan'));
       locate.onclick = async () => {
         if (planOpen) {
           ui.setPlanOpen(false);
@@ -583,9 +572,29 @@ function bootstrap(): void {
     const canChange=editing && sdkHandle?.sdk.getActiveTool()==='select';
     const row=canChange && entity.type!=='Site'?el('div','edit-row'):null;
     if(row)ui.inspectorHost.append(row);
+    if (row && !planOpen && viewport.selectable(entity.id)) {
+      const actions = el('div', 'selection-actions');
+      actions.setAttribute('role', 'group');
+      actions.setAttribute('aria-label', tx('Actions for selection'));
+      const offer = (id: string) => {
+        const tool = sdkHandle?.getTool(id);
+        if (!tool) return;
+        const item = button(tool.label, () => {
+          editingSelection = entity.id;
+          sdkHandle?.sdk.setActiveTool(id, entity.id);
+        });
+        item.prepend(icon(id));
+        item.title = tool.hint ?? tool.label;
+        actions.append(item);
+      };
+      if (canMove(entity)) offer('move');
+      if (PUSHPULL_TYPES.has(entity.type)) offer('pushpull');
+      if (entity.type === 'Wall' && (entity.curve as { kind?: string })?.kind === 'line') offer('opening');
+      if (actions.childElementCount) row.before(actions);
+    }
     properties(ui.inspectorHost,row,state.inspected,name);
     if (row) {
-      const remove = button('Delete…',()=>void requestDeletion(entity.id));
+      const remove = button(tx('Delete…'),()=>void requestDeletion(entity.id));
       remove.classList.add('danger');
       row.append(remove);
     }
@@ -625,7 +634,7 @@ function bootstrap(): void {
       if (typeof id === 'string') links.append(makeLink(key, id, name(id)));
     }
     const port = entity.portRef as { instanceId?: string; connectorId?: string } | undefined;
-    if (port?.instanceId) links.append(makeLink(port.connectorId ?? 'Port', port.instanceId, name(port.instanceId)));
+    if (port?.instanceId) links.append(makeLink(port.connectorId ?? tx('Port'), port.instanceId, name(port.instanceId)));
     if (parent) {
       links.append(makeLink('parent', parent.id, parent.name || parent.id));
     }
@@ -642,7 +651,7 @@ function bootstrap(): void {
     }
     if (links.childElementCount > 0) {
       const group = el('details', 'relations');
-      group.append(el('summary', '', 'Related objects'), links);
+      group.append(el('summary', '', tx('Related objects')), links);
       ui.inspectorHost.append(group);
     }
 
@@ -660,7 +669,7 @@ function bootstrap(): void {
     ui.quantitiesHost.replaceChildren();
     const q = state.quantities;
     if (!q) {
-      ui.quantitiesHost.append(el('div', 'empty-hint', 'No quantities yet.'));
+      ui.quantitiesHost.append(el('div', 'empty-hint', tx('No quantities yet.')));
       return;
     }
 
@@ -676,29 +685,37 @@ function bootstrap(): void {
       0,
     );
 
-    addCard('Floor area', `${formatNum(q.totalGrossFloorAreaM2)} m²`);
-    addCard('Room area', `${formatNum(q.totalSpaceAreaM2)} m²`);
-    if (q.rebarMassKg) addCard('Rebar', `${formatNum(q.rebarMassKg, 1)} kg`);
-    if (totalMassVol) addCard('Mass volume', `${formatNum(totalMassVol)} m³`);
+    addCard(tx('Floor area'), `${formatNum(q.totalGrossFloorAreaM2)}${tx(' m²')}`);
+    addCard(tx('Room area'), `${formatNum(q.totalSpaceAreaM2)}${tx(' m²')}`);
+    if (q.rebarMassKg) addCard(tx('Rebar'), `${formatNum(q.rebarMassKg, 1)}${tx(' kg')}`);
+    if (totalMassVol) addCard(tx('Mass volume'), `${formatNum(totalMassVol)}${tx(' m³')}`);
     ui.quantitiesHost.append(grid);
   };
 
+  let modelChecks = false;
   const renderClashes = () => {
     ui.clashesHost.replaceChildren();
-    const checks = ui.issuesTab.selectedIndex === 1;
+    const checks = modelChecks;
     const rows = checks ? state.diagnostics : state.clashes;
     ui.clashCountBadge.textContent = rows ? String(rows.length) : '—';
     ui.clashCountBadge.classList.toggle('has-clashes', !!rows?.length);
     if (!rows?.length) {
-      ui.clashesHost.append(el('div', 'empty-hint', !rows ? 'Checks unavailable' :
-        checks ? 'No model advisories.' : 'No clashes in view.'));
+      ui.clashesHost.append(el('div', 'empty-hint', !rows ? tx('Checks unavailable') :
+        checks ? tx('No model advisories.') : tx('No clashes in view.')));
       return;
     }
     if (checks) {
-      ui.clashesHost.append(el('div', 'summary-line', 'Whole document · all phases'));
+      ui.clashesHost.append(el('div', 'summary-line', tx('Whole document · all phases')));
       for (const item of state.diagnostics ?? []) {
         const row = el('div', 'issue');
-        row.append(el('strong', '', item.code.replaceAll('_', ' ')), el('div', '', item.message));
+        const issueTitle = item.code.replaceAll('_', ' ');
+        const description = language === 'ru' && item.code === 'MEP_OPEN_FREE_END'
+          ? 'Нет заглушки или подключения к оборудованию.'
+          : language === 'ru' && item.code === 'DOOR_SWING_BLOCKED'
+            ? 'Траектория открывания двери пересекает предмет. Проверьте зазор на плане.'
+            : item.message;
+        row.append(el('strong', '', tx(issueTitle)), el('div', '', description));
+        row.title = item.code + ' · ' + item.message;
         for (const id of item.entityIds) {
           const button = el('button', 'entity-link', name(id));
           button.onclick = () => {
@@ -709,11 +726,11 @@ function bootstrap(): void {
         }
         if (item.code === 'DOOR_SWING_BLOCKED' && item.entityIds[0]) {
           const id = item.entityIds[0];
-          const show = el('button','btn','Check on plan');
+          const show = el('button','btn',tx('Check on plan'));
           show.onclick = async () => {
             const wall = state.entities.find(e=>e.id===id)?.parent;
             const floor = state.entities.find(e=>e.id===wall)?.parent;
-            if (!floor) { showToast('Switch to all phases to see this door.'); return; }
+            if (!floor) { showToast(tx('Switch to all phases to see this door.')); return; }
             await selectEntity(id);
             if (state.selectedEntityId !== id) return;
             await openSvgModal(floor);
@@ -730,7 +747,7 @@ function bootstrap(): void {
       const head = el('div', 'clash-head');
       head.append(
         el('span', undefined, clash.kind),
-        el('span', undefined, `${(clash.penetrationM * 1000).toFixed(1)} mm`),
+        el('span', undefined, `${(clash.penetrationM * 1000).toFixed(1)}${tx(' mm')}`),
       );
       const pair = el(
         'div',
@@ -752,9 +769,9 @@ function bootstrap(): void {
     const request = ++inspectSeq;
     state.selectedEntityId = entityId;
     state.showRawJson = false;
-    ui.rawToggleBtn.textContent = 'Raw JSON';
+    ui.rawToggleBtn.textContent = tx('Raw JSON');
     if (entityId) {
-      if (sdkHandle?.sdk.getActiveTool() === 'select') ui.showPanel(Panel.Details);
+      if (sdkHandle?.sdk.getActiveTool() === 'select' && !plugins.active()) ui.showPanel(Panel.Details);
       ui.details.scrollTop = 0;
     } else if (ui.panel() === Panel.Details) ui.showPanel(ui.previous());
     highlightPlan();
@@ -783,7 +800,7 @@ function bootstrap(): void {
         state.inspected = null;
         renderInspector();
         showToast(
-          `Inspect failed: ${err instanceof Error ? err.message : String(err)}`,
+          `${tx('Could not inspect element')} · ${err instanceof Error ? err.message : String(err)}`,
         );
       }
     }
@@ -794,7 +811,7 @@ function bootstrap(): void {
   let checkSeq = 0;
   const loadChecks = async () => {
     const { docId, revision } = state;
-    if (!docId || ui.issuesTab.selectedIndex !== 1) return;
+    if (!docId || !modelChecks) return;
     const seq = ++checkSeq;
     try {
       const checks = await getChecks(docId);
@@ -806,13 +823,19 @@ function bootstrap(): void {
       if (seq === checkSeq) showToast(String(error));
     }
   };
-  ui.issuesTab.onchange = () => {
-    renderClashes();
-    void loadChecks();
-  };
+  for (const [index, button] of ui.checkButtons.entries()) {
+    button.onclick=()=>{
+      modelChecks=index===1;
+      for(const tab of ui.checkButtons) tab.setAttribute('aria-pressed',String(tab===button));
+      renderClashes();
+      void loadChecks();
+    };
+  }
 
   const updateView = () => {
+    cuts.apply();
     const { mode, report, zoneId } = schedules;
+    for(const [item,button] of ui.modesByView) button.setAttribute('aria-pressed',String(item===mode));
     const active = report.systems.find(s => s.id === schedules.systemId);
     if (active && state.storeyFilter && !members(active).some(id => viewport.hasGeometry(id))) {
       schedules.systemId = '';
@@ -834,11 +857,11 @@ function bootstrap(): void {
     state.clashes = allClashes.filter(c => viewport.inView(c.entityA) && viewport.inView(c.entityB));
     viewport.setClashes(state.showClashes ? state.clashes : []);
     const system = mode === View.Services && report.systems.find(s => s.id === systemId);
-    const title = system ? system.name : mode === View.Rooms && zoneId ? name(zoneId) : mode;
-    ui.viewLabel.textContent = mode === View.Model ? 'View' : title;
+    const title = system ? system.name : mode === View.Rooms && zoneId ? name(zoneId) : tx(mode);
+    ui.viewLabel.textContent = mode === View.Model ? tx('View') : title;
     ui.resetView.hidden = mode === View.Model && !state.phaseFilter &&
       !state.showSpaces && state.showEdges && state.showGrid && !state.showClashes &&
-      !state.includeRebar && ui.cutAxis.selectedIndex === 0 && viewport.getCameraMode() === 'perspective';
+      !state.includeRebar && !cuts.read().length && viewport.getCameraMode() === 'perspective';
     ui.settings.classList.toggle('filtered', !ui.resetView.hidden);
     const selected = state.selectedEntityId;
     if (selected && !ui.svgBackdrop.classList.contains('open')) {
@@ -851,7 +874,6 @@ function bootstrap(): void {
     renderToggleChips();
     renderTree();
     renderClashes();
-    section();
     updateHud();
   };
 
@@ -863,7 +885,7 @@ function bootstrap(): void {
     ui.phaseSelect.value = '';
     state.includeRebar = false;
     if (changed) void refreshActiveDocument();
-    ui.cutAxis.selectedIndex = 0;
+    cuts.restore([]);
     state.showEdges = true;
     viewport.setShowEdges(true);
     state.showSpaces = false;
@@ -921,7 +943,7 @@ function bootstrap(): void {
         getSummary(docId), queryPhases(docId), queryAllCompactEntities(docId, opts.phaseId),
         getClashes(docId), getQuantities(docId, opts.phaseId),
         getCoordination(docId, opts.phaseId).catch(error => {
-          if (current()) showToast('Schedules unavailable · ' + error.message);
+          if (current()) showToast(tx('Schedules unavailable · ') + error.message);
           return null;
         }),
         fetchPlan(),
@@ -950,7 +972,12 @@ function bootstrap(): void {
       activeRenderOptionsKey = key;
       activeRenderRevision = plan.revision;
 
+      if (state.revision !== plan.revision && sdkHandle?.sdk.getActiveTool() === 'tape' && viewport.measurement) {
+        sdkHandle.sdk.setActiveTool('select');
+        showToast(tx('Model changed. Measure again on the current revision.'));
+      }
       state.revision = plan.revision;
+      agent.paint();
       requestedRevision = Math.max(requestedRevision, plan.revision);
       state.entities = entities.items;
       names.clear();
@@ -962,12 +989,12 @@ function bootstrap(): void {
       if (!report || (!report.systems.length && schedules.tab === Tab.Systems && schedules.mode === View.Model)) {
         schedules.tab = report?.rooms.length ? Tab.Rooms : report?.equipment.length ? Tab.Equipment : Tab.Tree;
       }
-      ui.revBadge.textContent = 'Revision ' + plan.revision;
+      ui.revBadge.textContent = tx('Revision ') + plan.revision;
       document.title = summary.name + ' · BIMbo';
       ui.empty.hidden = Object.keys(summary.countsByType).length > 1;
       ui.visualize.disabled = !ui.empty.hidden;
       if (!ui.empty.hidden) emptyWorkspace(true);
-      ui.room.disabled = !collectAllStoreys(summary).length;
+      ui.planRoom.disabled = ui.room.disabled = !collectAllStoreys(summary).length;
       menu.refresh();
       renderQuantities();
       updateView();
@@ -992,7 +1019,7 @@ function bootstrap(): void {
         scheduleDebouncedRefresh();
       } else {
         activeRenderRevision = null;
-        showToast('Sync failed · ' + String(err));
+        showToast(tx('Sync failed · ') + String(err));
       }
     }
   };
@@ -1011,14 +1038,15 @@ function bootstrap(): void {
       ui.wsDot.className = `ws-dot ${status}`;
       ui.wsLabel.textContent =
         status === 'connected'
-          ? 'Connected'
+          ? tx('Connected')
           : status === 'connecting'
-            ? 'Connecting'
-            : 'Offline';
-      ui.status.title = ui.wsLabel.textContent + ' · Model information';
+            ? tx('Connecting')
+            : tx('Offline');
+      ui.status.title = ui.wsLabel.textContent + tx(' · Model information');
     },
     onSnapshot: (docId, revision) => {
       if (docId !== state.docId || revision === activeRenderRevision) return;
+      if(refreshInFlight && revision <= requestedRevision) return;
       requestedRevision = Math.max(requestedRevision, revision);
       scheduleDebouncedRefresh();
     },
@@ -1046,6 +1074,7 @@ function bootstrap(): void {
     local = { revision: -1, undo: 0, redo: 0 };
     ++generation;
     state.docId = nextDocId;
+    agent.reset();
     ui.visualize.disabled = true;
     loadViews(nextDocId);
     ui.editMode.disabled=!nextDocId;
@@ -1053,7 +1082,7 @@ function bootstrap(): void {
     if (nextDocId) url.searchParams.set('doc', nextDocId);
     else url.searchParams.delete('doc');
     window.history.replaceState(window.history.state,'',url);
-    ui.room.disabled = true;
+    ui.planRoom.disabled = ui.room.disabled = true;
     ++inspectSeq;
     ++planSeq;
     requestedRevision = 0;
@@ -1070,7 +1099,7 @@ function bootstrap(): void {
     schedules.load(emptyReport());
     ui.revBadge.textContent = '…';
     ui.showPanel(Panel.Closed);
-    ui.cutAxis.selectedIndex = 0;
+    cuts.restore([]);
     ui.setPlanOpen(false);
     ui.svgBody.replaceChildren();
     viewport.setClashes([]);
@@ -1104,18 +1133,29 @@ function bootstrap(): void {
       const docs = await listDocs();
       state.docs = docs;
       renderDocSelect();
-      const requested = new URLSearchParams(location.search).get('doc');
+      const params = new URLSearchParams(location.search);
+      const requested = params.get('doc');
       const first = docs.find(doc => doc.id === requested) ?? docs[0];
       if (!state.docId && first) {
         await switchDocument(first.id);
-        if (requested === first.id && state.docId === first.id && location.hash.startsWith('#visualize='))
-          ui.visualize.click();
+        if (requested === first.id && state.docId === first.id) {
+          if (location.hash.startsWith('#visualize=')) ui.visualize.click();
+          else if (!location.hash && params.has('floor')) {
+            const storey = 'storey:' + params.get('floor');
+            if (collectAllStoreys(state.summary).some(s => s.id === storey)) {
+              await openSvgModal(storey);
+              const url = new URL(location.href);
+              url.searchParams.delete('floor');
+              window.history.replaceState(window.history.state, '', url);
+            }
+          }
+        }
       } else if (state.docId && !docs.some((d) => d.id === state.docId)) {
         await switchDocument(first ? first.id : null);
       }
     } catch (err) {
       showToast(
-        `Failed to list documents: ${err instanceof Error ? err.message : String(err)}`,
+        `${tx('Failed to list documents')} · ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   };
@@ -1132,7 +1172,7 @@ function bootstrap(): void {
         } catch (error) {
           if (!target) {
             await loadDocs();
-            throw Error('Project created. Setup incomplete. ' + String(error));
+            throw Error(tx('Project created. Setup incomplete. ') + String(error));
           }
           throw error;
         }
@@ -1146,25 +1186,33 @@ function bootstrap(): void {
     );
   };
   const emptyWorkspace = (setup: boolean) => {
-    const action = el('button', 'btn primary-action', setup ? 'Set up building' : 'New project');
-    if (setup && !editing) action.textContent = 'Start editing';
+    const action = el('button', 'btn primary-action', setup ? tx('Set up building') : tx('New project'));
+    if (setup && !editing) action.textContent = tx('Start editing');
     action.onclick = () => {
       if (setup && !editing) setEditing(true);
       else startProject(setup);
     };
     ui.empty.replaceChildren(
-      el('strong', '', setup ? 'Set up your first level' : 'Start a drawing'),
+      el('strong', '', setup ? tx('Set up your first level') : tx('Start a drawing')),
       el(
         'span',
         '',
         setup
-          ? 'Choose the number and height of your storeys.'
-          : 'Create a project to draw walls, rooms and systems.',
+          ? tx('Choose the number and height of your storeys.')
+          : tx('Create a project to draw walls, rooms and systems.'),
       ),
       action,
     );
   };
   ui.newDoc.onclick = () => startProject();
+  ui.fullscreen.onclick = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      showToast(tx('Full screen is unavailable'));
+    }
+  };
   ui.room.onclick = () => {
     if (!editing) return;
     const storeys = collectAllStoreys(state.summary);
@@ -1174,13 +1222,16 @@ function bootstrap(): void {
           s.id ===
           (ui.svgBackdrop.classList.contains('open') ? ui.svgStoreySelect.value : state.storeyFilter),
       ) ?? storeys[0];
-    if (floor)
+    if (floor) {
+      ui.closeChoices();
+      if (sdkHandle?.sdk.getActiveTool() !== 'select') sdkHandle?.sdk.setActiveTool('select');
       addRoom(floor, () => {
         schedules.clearZone();
         schedules.open(Tab.Rooms);
         ui.showPanel(Panel.Browse);
         viewport.fitToModel();
       });
+    }
   };
 
   // Plan selection shares the inspector and SDK, while the sheet has its own layer visibility.
@@ -1218,12 +1269,12 @@ function bootstrap(): void {
     const storeyId = ui.svgStoreySelect.value;
     if (!docId || !storeyId) {
       ui.svgBody.replaceChildren(
-        el('div', 'empty-hint', 'No storey available to render.'),
+        el('div', 'empty-hint', tx('No storey available to render.')),
       );
       return;
     }
     const scroll = [ui.svgBody.scrollLeft, ui.svgBody.scrollTop] as const;
-    ui.svgBody.replaceChildren(el('div', 'empty-hint', 'Preparing plan…'));
+    ui.svgBody.replaceChildren(el('div', 'empty-hint', tx('Preparing plan…')));
     try {
       const svgText = await getStoreySvg(docId, storeyId, {
         working: true, phase: state.phaseFilter,
@@ -1237,14 +1288,14 @@ function bootstrap(): void {
         ui.svgBody.replaceChildren(document.importNode(svgNode, true));
         sheet.annotate();
         ui.svgBody.scrollTo(...scroll);
-        ui.scope.textContent = state.phaseFilter ? name(state.phaseFilter) : 'All phases';
+        ui.scope.textContent = state.phaseFilter ? name(state.phaseFilter) : tx('All phases');
         const active = ui.svgSystem.options.length ? ui.svgSystem.value : null;
         const choices = new Map<string,string>();
         for (const item of svgNode.querySelectorAll<SVGElement>('[data-system-id]')) {
           const id = item.dataset.systemId;
           if (id) choices.set(id, names.get(id) ?? item.querySelector('title')?.textContent?.split(' · ')[0] ?? id);
         }
-        ui.svgSystem.replaceChildren(new Option('All routes', ''), new Option('Hide routes', ' '));
+        ui.svgSystem.replaceChildren(new Option(tx('All routes'), ''), new Option(tx('Hide routes'), ' '));
         for (const [id,label] of choices) ui.svgSystem.add(new Option(label, id));
         const preferred = schedules.mode === View.Services ? schedules.systemId :
           ' ';
@@ -1253,7 +1304,7 @@ function bootstrap(): void {
         highlightPlan();
       } else {
         ui.svgBody.replaceChildren(
-          el('div', 'empty-hint', 'Invalid SVG response.'),
+          el('div', 'empty-hint', tx('Invalid SVG response.')),
         );
       }
     } catch (err) {
@@ -1280,7 +1331,7 @@ function bootstrap(): void {
       const opt = el(
         'option',
         undefined,
-        `${st.name} (${formatNum(st.elevation)}m)`,
+        `${st.name} (${formatNum(st.elevation)}${tx(' m')})`,
       );
       opt.value = st.id;
       ui.svgStoreySelect.append(opt);
@@ -1328,8 +1379,7 @@ function bootstrap(): void {
       context: schedules.context.value as Context,
       zone: schedules.zoneId,
       system: schedules.systemId,
-      axis: ui.cutAxis.selectedIndex,
-      cut: ui.cutPosition.valueAsNumber,
+      cuts: cuts.read(),
       spaces: state.showSpaces,
       grid: state.showGrid,
       clashes: state.showClashes,
@@ -1357,9 +1407,7 @@ function bootstrap(): void {
       state.showSpaces = v.spaces;
       state.showEdges = v.edges;
       viewport.setShowEdges(v.edges);
-      ui.cutAxis.selectedIndex = v.axis;
-      section();
-      ui.cutPosition.value = String(v.cut);
+      cuts.restore(v.cuts ?? (v.axis ? [{axis:v.axis-1, position:v.cut!, flip:false}] : []));
       setCameraUi(v.pose.mode);
       updateView();
       viewport.restoreCamera(v.pose);
@@ -1369,13 +1417,13 @@ function bootstrap(): void {
         v.zone !== schedules.zoneId ||
         v.system !== schedules.systemId
       )
-        showToast('Some saved filters are no longer available.');
+        showToast(tx('Some saved filters are no longer available.'));
     },
   );
 
-  ui.storeySelect.setAttribute('aria-label', 'Storey');
-  ui.phaseSelect.setAttribute('aria-label', 'Phase');
-  ui.svgStoreySelect.setAttribute('aria-label', 'Plan storey');
+  ui.storeySelect.setAttribute('aria-label', tx('Storey'));
+  ui.phaseSelect.setAttribute('aria-label', tx('Phase'));
+  ui.svgStoreySelect.setAttribute('aria-label', tx('Plan storey'));
   ui.storeySelect.addEventListener('change', () => {
     sdkHandle?.sdk.setActiveTool('select');
     void selectEntity(null);
@@ -1393,7 +1441,7 @@ function bootstrap(): void {
   });
   ui.rawToggleBtn.addEventListener('click', () => {
     state.showRawJson = !state.showRawJson;
-    ui.rawToggleBtn.textContent = state.showRawJson ? 'Hide JSON' : 'Raw JSON';
+    ui.rawToggleBtn.textContent = state.showRawJson ? tx('Hide JSON') : tx('Raw JSON');
     renderInspector();
   });
 
@@ -1415,15 +1463,17 @@ function bootstrap(): void {
     ui.shell.classList.toggle('is-editing', editing);
     ui.editMode.setAttribute('aria-pressed', String(editing));
     ui.editMode.disabled = !state.docId;
-    const label = editing ? 'Done editing' : 'Edit model';
+    const label = editing ? tx('Done editing') : tx('Edit model');
     ui.editMode.setAttribute('aria-label', label);
     ui.editMode.title = editing
-      ? 'Return to view mode. Applied changes are saved.'
-      : 'Enable drawing and changes';
+      ? tx('Return to view mode. Applied changes are saved.')
+      : tx('Enable drawing and changes');
     ui.editMode.replaceChildren(icon(editing ? 'check' : 'edit'), el('span', '', label));
     ui.history.hidden = !editing;
     sdkHandle?.sdk.setActiveTool('select');
     if (state.summary && !ui.empty.hidden) emptyWorkspace(true);
+    plugins.refresh();
+    plugins.drawPreview();
     menu.refresh();
   }
   ui.editMode.onclick = () => setEditing(!editing);
@@ -1436,27 +1486,27 @@ function bootstrap(): void {
     const rev = state.revision,
       doc = state.docId;
     const intent = { type: 'deleteEntity', id, cascade: true };
-    const d = draft('Delete ' + (item.name || item.type) + '?', 'Delete');
-    const info = d.note('Checking dependent objects…');
+    const d = draft(tx('Delete ') + (item.name || item.type) + '?', tx('Delete'));
+    const info = d.note(tx('Checking dependent objects…'));
     const valid = () =>
       editing && doc === state.docId && id === state.selectedEntityId && rev === state.revision;
     const save = d.dialog.querySelector<HTMLButtonElement>('[type=submit]')!;
     save.disabled = true;
     d.open(async () => {
-      if (!valid()) throw Error('Project changed. Review the selection again.');
+      if (!valid()) throw Error(tx('Project changed. Review the selection again.'));
       await b.commit(intent);
     });
     // The preview and commit must refer to exactly the same document snapshot.
     try {
       const plan = (await b.plan(intent)) as { deletedIds: string[]; patch: { baseRevision: number } };
       if (!valid() || plan.patch.baseRevision !== rev)
-        throw Error('Project changed. Review the selection again.');
+        throw Error(tx('Project changed. Review the selection again.'));
       const ids = new Set(plan.deletedIds);
       const visible = new Map(state.entities.map(e => [e.id, e]));
       info.textContent =
         ids.size === 1
-          ? 'This object will be removed.'
-          : ids.size + ' objects will be removed, including dependent objects.';
+          ? tx('This object will be removed.')
+          : ids.size + tx(' objects will be removed, including dependent objects.');
       const list = el('ul', 'wide affected');
       for (const entityId of ids) {
         const row = visible.get(entityId);
@@ -1477,7 +1527,7 @@ function bootstrap(): void {
     if (active !== 'select') {
       if (!sdkHandle.getTool(active)?.historyStep?.(redo)) {
         b.setActiveTool('select');
-        showToast('Tool cancelled · Model unchanged');
+        showToast(tx('Tool cancelled · Model unchanged'));
       }
       return;
     }
@@ -1485,22 +1535,22 @@ function bootstrap(): void {
       doc = state.docId;
     const perform = async () => {
       if (!editing || rev !== state.revision || doc !== state.docId)
-        throw Error('Project changed. Review the latest edit.');
+        throw Error(tx('Project changed. Review the latest edit.'));
       ui.undo.disabled = ui.redo.disabled = true;
       try {
         await (redo ? b.redo() : b.undo());
-        showToast(redo ? 'Change restored' : 'Change undone');
+        showToast(redo ? tx('Change restored') : tx('Change undone'));
       } finally {
         ui.undo.disabled = ui.redo.disabled = false;
       }
     };
     if (local.revision !== rev || !(redo ? local.redo : local.undo)) {
-      const verb = redo ? 'Redo' : 'Undo';
-      const d = draft(verb + ' a project change?', verb);
+      const verb = redo ? tx('Redo') : tx('Undo');
+      const d = draft(verb + tx(' a project change?'), verb);
       d.note(
-        'Revision ' +
+        tx('Revision ') +
           rev +
-          ' · This change may belong to another session. It affects everyone viewing this project.',
+          tx(' · This change may belong to another session. It affects everyone viewing this project.'),
       );
       d.open(perform);
     } else {
@@ -1519,12 +1569,12 @@ function bootstrap(): void {
     const { docId, revision, summary, storeyFilter, phaseFilter } = state;
     if (!docId || !summary || viewport.presentationOpen) return;
     const dialog = el('dialog', 'presentation-view');
-    dialog.setAttribute('aria-label', 'Presentation');
+    dialog.setAttribute('aria-label', tx('Presentation'));
     const pending = el('div', 'presentation-wait');
-    const message = el('span', '', 'Preparing presentation…');
+    const message = el('span', '', tx('Preparing presentation…'));
     pending.append(
       message,
-      button('Back', () => dialog.close()),
+      button(tx('Back'), () => dialog.close()),
     );
     dialog.append(pending);
     const abort = new AbortController();
@@ -1559,12 +1609,13 @@ function bootstrap(): void {
         revision !== plan.revision ||
         catalog.revision !== revision
       )
-        throw Error('Model updated. Reopen this view on the current revision.');
-      module.mount(dialog, summary.name, plan, catalog.items, abort.signal, schedules.mode === View.Services);
+        throw Error(tx('Model updated. Reopen this view on the current revision.'));
+      module.mount(dialog, summary.name, plan, catalog.items, abort.signal, schedules.mode === View.Services,
+        schedules.report.equipment);
     } catch (error) {
       if (!dialog.open) return;
       abort.abort();
-      message.textContent = 'Presentation unavailable · ' + String(error);
+      message.textContent = tx('Presentation unavailable · ') + String(error);
       dialog.replaceChildren(pending);
     }
   };
@@ -1572,50 +1623,55 @@ function bootstrap(): void {
   const primary = new Set<string>();
   const menu = commandMenu(query => {
     const commands: Action[] = (sdkHandle?.sdk.listTools() ?? []).filter(visibleTool).map(tool => ({
-      section: primary.has(tool.id) ? 'Tool' : 'Extension',
+      section: primary.has(tool.id) ? tx('Tool') : tx('Extension'),
       label: tool.label, artwork: tool.id, shortcut: tool.hotkey,
       run: () => sdkHandle?.sdk.setActiveTool(tool.id),
     }));
     for (const tab of Object.values(Tab)) {
-      commands.push({ section: 'Browse', label: tab, artwork: 'browse', run: () => {
+      commands.push({ section: tx('Browse'), label: tx(tab), artwork: 'browse', run: () => {
         ui.showPanel(Panel.Browse);
         schedules.open(tab);
       } });
     }
     const add = (label: string, artwork: string, run: () => void, keywords = '') =>
-      commands.push({ label, artwork, run, keywords, section: 'Workspace' });
-    add('New project','plus',()=>startProject(),'building storeys');
-    if(state.docId)add(editing?'Done editing':'Edit model','select',()=>setEditing(!editing));
-    if(editing && state.summary && Object.keys(state.summary.countsByType).length===1) add('Set up building','storey',()=>startProject(true),'levels');
-    if(editing && !ui.room.disabled) add('Add room','plan',()=>ui.room.click(),'rectangle walls floor');
+      commands.push({ label, artwork, run, keywords, section: tx('Workspace') });
+    add(tx('My tools'),'plugins',()=>ui.showPanel(Panel.Library),'plugin WebMCP');
+    add(tx('New project'),'plus',()=>startProject(),'building storeys');
+    if(state.docId)add(editing?tx('Done editing'):tx('Edit model'),'select',()=>setEditing(!editing));
+    if(editing && state.summary && Object.keys(state.summary.countsByType).length===1) add(tx('Set up building'),'storey',()=>startProject(true),'levels');
+    if(editing && !ui.room.disabled) add(tx('Add room'),'plan',()=>ui.room.click(),'rectangle walls floor');
     if (!ui.visualize.disabled)
-      add('Visualize', 'visualize', () => ui.visualize.click(), 'OSM surroundings presentation street sunset light');
-    add('Floor plan', 'plan', () => ui.svgModalBtn.click(), '2D SVG');
-    add('3D model', 'model', () => ui.setPlanOpen(false));
-    add('Project overview', 'details', () => ui.overview.click(), 'area quantities');
-    add('View settings', 'settings', () => {
+      add(tx('Visualize'), 'visualize', () => ui.visualize.click(), 'OSM surroundings presentation street sunset light');
+    add(tx('Floor plan'), 'plan', () => ui.svgModalBtn.click(), '2D SVG');
+    add(tx('3D model'), 'model', () => ui.setPlanOpen(false));
+    add(tx('Project overview'), 'details', () => ui.overview.click(), 'area quantities');
+    for (const axis of ['X','Y','Z']) add(tx('Cut ' + axis), 'section', ()=>{
+      ui.setPlanOpen(false);
+      ui.showPanel(Panel.Tools);
+      ui.sections.querySelectorAll<HTMLButtonElement>('.axis-cut')[['X','Y','Z'].indexOf(axis)]?.click();
+    });
+    add(tx('View settings'), 'settings', () => {
       ui.setPlanOpen(false);
       ui.showSettings(true);
     }, 'section cut phase camera');
     for (const view of Object.values(View)) {
-      add(view + ' view', 'model', () => {
+      add(tx(view) + ' ' + tx('view'), 'model', () => {
         ui.setPlanOpen(false);
         schedules.view.value = view;
         schedules.view.dispatchEvent(new Event('change'));
       });
     }
-    add('Reset view', 'reset', () => { ui.setPlanOpen(false); ui.resetView.click(); });
-    add('Fit model', 'fit', () => { ui.setPlanOpen(false); ui.fitBtn.click(); });
-    for (const [index, label] of ['Clashes', 'Model checks'].entries()) {
+    add(tx('Reset view'), 'reset', () => { ui.setPlanOpen(false); ui.resetView.click(); });
+    add(tx('Fit model'), 'fit', () => { ui.setPlanOpen(false); ui.fitBtn.click(); });
+    for (const [index, label] of [tx('Clashes'), tx('Model checks')].entries()) {
       add(label, 'issues', () => {
         ui.showPanel(Panel.Checks);
-        ui.issuesTab.selectedIndex = index;
-        ui.issuesTab.dispatchEvent(new Event('change'));
+        ui.checkButtons[index]?.click();
       }, 'diagnostics');
     }
-    if(editing)add('Undo', 'undo', () => ui.undo.click());
-    if(editing)add('Redo', 'redo', () => ui.redo.click());
-    add('Refresh projects', 'refresh', () => ui.refreshDocsBtn.click());
+    if(editing)add(tx('Undo'), 'undo', () => ui.undo.click());
+    if(editing)add(tx('Redo'), 'redo', () => ui.redo.click());
+    add(tx('Refresh projects'), 'refresh', () => ui.refreshDocsBtn.click());
     if (query) {
       let count = 0;
       for (const item of state.entities) {
@@ -1650,39 +1706,73 @@ function bootstrap(): void {
     if (!sdkHandle) return;
     const tools = sdkHandle.sdk.listTools().filter(visibleTool);
     const activeId = sdkHandle.sdk.getActiveTool();
-    ui.toolBarEl.replaceChildren();
-    ui.room.hidden=!editing || activeId!=='select';
-    for (const t of tools) {
-      if (!primary.has(t.id)) continue;
-      const button = el('button', 'tool-btn');
-      button.setAttribute('aria-pressed', String(t.id === activeId));
-      button.setAttribute('aria-label', t.label);
-      button.title = [t.label, t.hotkey && '(' + t.hotkey + ')', t.hint].filter(Boolean).join(' ');
-      button.dataset.tool = t.id;
-      button.append(icon(t.id), el('span', '', t.label));
-      button.onclick = () => {
-        if (t.id !== activeId) sdkHandle?.sdk.setActiveTool(t.id);
-      };
-      ui.toolBarEl.append(button);
-    }
-    if (tools.some(t => !primary.has(t.id))) {
-      const more = el('button', 'tool-btn');
-      more.setAttribute('aria-pressed', String(!primary.has(activeId)));
-      more.append(icon('more'), el('span', '', 'More'));
-      more.title = 'Extension tools';
-      more.onclick = () => menu.show('Extension');
-      ui.toolBarEl.append(more);
-    }
-    if (!activate) return;
     const active = sdkHandle.getTool(activeId);
-    ui.snapLabel.hidden=!['polygon','wall','place','route'].includes(activeId);
+    const toggleSettings = () => {
+      if (ui.panel() === Panel.Tools) ui.showPanel(Panel.Closed);
+      else if (!ui.toolContext.hidden) ui.showPanel(Panel.Tools);
+    };
+    ui.closeChoices();
+    ui.toolBarEl.replaceChildren();
+    ui.planRoom.hidden = !editing || activeId !== 'select';
+    ui.createGroup.hidden = !editing;
+    ui.currentTool.hidden = !active || isReviewTool(activeId);
+    ui.currentTool.replaceChildren();
+    if (active && !ui.currentTool.hidden) {
+      ui.currentTool.append(icon(activeId), el('span', '', active.label));
+      ui.currentTool.title = active.label + ' · ' + tx('Tool settings');
+      ui.currentTool.onclick = () => { ui.closeChoices(); toggleSettings(); };
+    }
+    ui.choices.replaceChildren();
+    for (const t of tools) {
+      const review = isReviewTool(t.id);
+      if (!review && (t.id === 'move' || t.id === 'pushpull')) continue;
+      const item = el('button', review ? 'tool-btn' : 'create-item');
+      item.setAttribute('aria-pressed', String(t.id === activeId));
+      item.setAttribute('aria-label', t.label);
+      if (review) {
+        item.dataset.tip = t.hotkey ? t.label + '   ' + t.hotkey.toUpperCase() : t.label;
+        if (t.hotkey) item.setAttribute('aria-keyshortcuts', t.hotkey);
+        if (t.hint) item.setAttribute('aria-description', t.hint);
+      } else {
+        item.title = [t.label, t.hotkey && '(' + t.hotkey + ')', t.hint].filter(Boolean).join(' ');
+      }
+      item.dataset.tool = t.id;
+      item.append(icon(t.id));
+      if (!review) {
+        item.append(el('span', '', t.label));
+        if (t.hotkey) item.append(el('kbd', '', t.hotkey));
+      }
+      item.onclick = () => {
+        if (!review) ui.closeChoices(true);
+        if (t.id !== activeId) sdkHandle?.sdk.setActiveTool(t.id);
+        else if (review || ui.panel() !== Panel.Tools) toggleSettings();
+      };
+      if (review) {
+        ui.toolBarEl.append(item);
+      } else {
+        if (!primary.has(t.id) && !ui.choices.querySelector('.group-title'))
+          ui.choices.append(el('div', 'group-title', tx('Extension tools')));
+        ui.choices.append(item);
+      }
+    }
+    ui.choices.querySelector('[data-tool=polygon]')?.after(ui.room);
+    if (!activate) return;
+    ui.lang.disabled = activeId !== 'select' && activeId !== 'pan';
+    ui.lang.title = ui.lang.disabled ? tx('Return to Select (Esc)') : '';
+    ui.magnetLabel.hidden=!['tape','move','polygon','wall','opening','place','route'].includes(activeId);
+    ui.magnetic.onchange=()=>{viewport.snapToObjects=ui.magnetic.checked;};
+    ui.snapLabel.hidden=!['polygon','wall','place','route','move','tape'].includes(activeId);
     viewport.snapToGrid=!ui.snapLabel.hidden && ui.snap.checked;
     ui.snap.onchange=()=>{viewport.snapToGrid=ui.snap.checked;};
     ui.toolOptionsEl.replaceChildren();
     active?.renderOptions?.(ui.toolOptionsEl);
-    ui.activeLabel.textContent = active?.label ?? '';
-    ui.toolContext.hidden = activeId === 'select' && !active?.renderOptions;
-    ui.toolBarEl.querySelector('button[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    ui.toolContext.dataset.title = active?.label ?? '';
+    ui.toolContext.hidden = (activeId === 'select' || activeId === 'pan') && !active?.renderOptions;
+    for (const select of ui.toolOptionsEl.querySelectorAll<HTMLSelectElement>(':scope > select[aria-label]')) {
+      const field=el('label','tool-field',select.getAttribute('aria-label')!);
+      select.replaceWith(field);
+      field.append(select);
+    }
   };
 
   sdkHandle = createBimboSdk({
@@ -1712,7 +1802,6 @@ function bootstrap(): void {
     },
     onActiveToolChange: id => {
       if (id === 'place' || id === 'route') {
-        ui.cutAxis.selectedIndex = 0;
         if (state.phaseFilter) {
           state.phaseFilter = '';
           ui.phaseSelect.value = '';
@@ -1730,11 +1819,14 @@ function bootstrap(): void {
         schedules.open(Tab.Systems);
         if (schedules.report.systems.some(s => s.id === selected)) void selectEntity(selected);
       }
-      if (id !== 'select') {
-        ui.setPlanOpen(false);
-        ui.showPanel(Panel.Closed);
-      }
+      if (id !== 'select') ui.setPlanOpen(false);
       renderToolbar(true);
+      if (!ui.toolContext.hidden) ui.showPanel(Panel.Tools);
+      else if (ui.panel() === Panel.Tools) {
+        const backToObject = id === 'select' && editingSelection && editingSelection === state.selectedEntityId;
+        ui.showPanel(backToObject ? Panel.Details : Panel.Closed);
+      }
+      if (!['move', 'pushpull', 'opening'].includes(id)) editingSelection = null;
       renderInspector();
     },
     onStatus: text => {
@@ -1745,14 +1837,36 @@ function bootstrap(): void {
     },
   });
 
-  registerBaseTools();
-  // Keep the dock stable. Later SDK registrations share one More button.
+  const synchronized = () => !!state.docId && activeRenderRevision === state.revision &&
+    requestedRevision <= state.revision && !viewport.presentationOpen;
+  const plugins = createPlugins(sdkHandle.sdk, ui, synchronized, name, id => {
+    if (!names.has(id)) return;
+    ui.setPlanOpen(false);
+    if (schedules.report.rooms.some(room => room.id === id)) schedules.open(Tab.Rooms);
+    viewport.focusEntity(id);
+    void selectEntity(id);
+  }, showToast);
+  const agent = connectAgent(sdkHandle,ui,plugins,
+    synchronized,
+    () => ({mode:schedules.mode, phaseId:state.phaseFilter, storeyFilter:state.storeyFilter,
+      cuts:cuts.read(), camera:viewport.cameraPose(), measurement:viewport.measurement,
+      plan:ui.svgBackdrop.classList.contains('open')}), showToast, name);
+  registerBaseTools(on => viewport.setPanMode(on));
+  // Registered extensions join the create menu and command search.
   for (const tool of sdkHandle.sdk.listTools()) primary.add(tool.id);
   setEditing(false);
-  ui.room.disabled = true;
+  ui.planRoom.disabled = ui.room.disabled = true;
   // Escape should dismiss the popover without consuming a pending tool pick.
   ui.shell.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !ui.viewPopup.hidden) {
+    if (event.key === 'Escape' && ui.panel() === Panel.Library && plugins.stopPick()) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.key === 'Escape' && ui.panel() === Panel.Agent && ui.viewPopup.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      ui.showPanel(Panel.Closed);
+      ui.agent.focus();
+    } else if (event.key === 'Escape' && !ui.viewPopup.hidden) {
       event.preventDefault();
       event.stopPropagation();
       ui.showSettings(false);

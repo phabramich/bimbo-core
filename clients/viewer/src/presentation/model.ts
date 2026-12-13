@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -36,7 +37,7 @@ function surface(m: RenderMesh) {
   return g;
 }
 
-export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps) {
+export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps, fittings: ReadonlySet<string>) {
   const root = new T.Group(),
     services = new T.Group(),
     bounds = new T.Box3(),
@@ -49,13 +50,13 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
   root.add(services);
   for (const m of plan.meshes) {
     if (m.entityType === 'Space' || m.indices.length < 3) continue;
-    const isService = m.entityType.startsWith('Mep');
+    const isService = m.entityType.startsWith('Mep') || fittings.has(m.entityId);
     if (m.entityType === 'Terrain') terrain = true;
     const box = new T.Box3(new T.Vector3(...m.aabb.min), new T.Vector3(...m.aabb.max));
     whole.union(box);
     if (!['Terrain', 'SiteElement', 'Footing', 'Reinforcement'].includes(m.entityType) && !isService)
       bounds.union(box);
-    const key = JSON.stringify([m.entityType, m.materialId, m.color, m.opacity]);
+    const key = JSON.stringify([m.entityType, m.materialId, m.color, m.opacity, isService]);
     const batch = batches.get(key) ?? { geometry: [], sample: m, isService };
     batch.geometry.push(surface(m));
     batches.set(key, batch);
@@ -122,7 +123,7 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
     bounds.expandByPoint(new T.Vector3(...ref.bbox.min)).expandByPoint(new T.Vector3(...ref.bbox.max));
   }
   if (bounds.isEmpty()) bounds.copy(whole);
-  if (bounds.isEmpty()) throw Error('No visible model on this level or phase.');
+  if (bounds.isEmpty()) throw Error(tx('No visible model on this level or phase.'));
   services.visible = bounds.equals(whole) && !root.children.some(c => c !== services);
   // GLB assets use the same scene transform as the authoring view, with local-only resources.
   async function loadInstances(signal: AbortSignal) {

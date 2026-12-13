@@ -13,7 +13,7 @@ const browser = await chromium.launch({
 });
 
 try {
-  const page = await browser.newPage({ viewport: desktop, serviceWorkers: 'block' });
+  const page = await browser.newPage({ locale: 'en-US', viewport: desktop, serviceWorkers: 'block' });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -46,13 +46,28 @@ try {
       };
     });
     const label = stage + ' ' + JSON.stringify(size);
+    const islands = await page.locator('.topbar > *').evaluateAll(groups => groups.map(group => {
+      const {x, y, right, bottom} = group.getBoundingClientRect();
+      return {x, y, right, bottom, overflow: group.scrollWidth - group.clientWidth};
+    }));
+    assert.equal(islands.length, 3);
+    const history = await page.locator('.history').boundingBox();
+    if (history && history.y > islands[1].bottom) {
+      assert.ok(islands[2].right < history.x, 'Undo buttons overlap actions at ' + label);
+    }
+    for (const [i, a] of islands.entries()) {
+      assert.ok(a.x > 0 && a.y > 0 && a.right < size.width && a.overflow <= 1, 'Toolbar overflow at ' + label);
+      for (const b of islands.slice(i + 1)) {
+        assert.ok(a.right < b.x || b.right < a.x || a.bottom < b.y || b.bottom < a.y, 'Toolbar overlap at ' + label);
+      }
+    }
     assert.ok(size.contentWidth <= size.width + 1 && size.contentHeight <= size.height + 1,
       'Document overflows at ' + label);
     if (!fullModel) return;
     assert.equal(await page.locator('.sidebar-left:visible, .sidebar-right:visible').count(), 0,
       'Expected closed panels at ' + label);
     const bounds = await canvas.boundingBox();
-    assert.ok(bounds && bounds.width >= size.width * 0.85 && bounds.height >= size.height * 0.65,
+    assert.ok(bounds && bounds.x === 0 && bounds.y === 0 && bounds.width === size.width && bounds.height === size.height,
       'Model should fill the workspace at ' + label);
   }
 
@@ -99,6 +114,10 @@ try {
     await plan.waitFor();
     assert.ok(await plan.locator('[data-system-id]').count() > 0, 'Expected coordinated routes');
     await checkLayout('floor plan');
+    const before = await plan.boundingBox();
+    await button('Browse').click();
+    assert.deepEqual(await plan.boundingBox(), before, 'Opening the panel moved the sheet');
+    await button('Close panel').click();
     await button('3D model').click();
     await plan.waitFor({ state: 'hidden' });
     await canvas.waitFor();
@@ -114,6 +133,25 @@ try {
   await canvas.waitFor();
   await checkLayout('desktop startup', true);
   await checkDaylight();
+
+  const mainMenu = button('Main menu');
+  const menu = page.getByRole('menu', { name: 'Main menu' });
+  const entry = name => menu.getByRole('menuitem', {name, exact: true});
+  await mainMenu.press('ArrowDown');
+  assert.equal(await entry('New project').evaluate(b => b === document.activeElement), true);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await entry('Project overview').evaluate(b => b === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  assert.equal(await mainMenu.evaluate(b => b === document.activeElement), true);
+  assert.equal(await mainMenu.getAttribute('aria-expanded'), 'false');
+  await mainMenu.click();
+  await entry('Find a command…').click();
+  await control('Search commands').waitFor();
+  await page.keyboard.press('Escape');
+  await mainMenu.click();
+  await entry('Project overview').click();
+  await inspector.waitFor();
+  await button('Close panel').click();
   assert.equal(await active(), 'select');
 
   await page.keyboard.press('Control+k');
@@ -126,17 +164,12 @@ try {
   await button('Fit model').click();
 
   await button('View settings').click();
-  await control('3D view').selectOption({ label: 'Structure' });
-  assert.equal(await control('3D view').inputValue(), 'Structure');
-  await control('3D view').selectOption({ label: 'Model' });
+  await button('Structure view').click();
+  assert.equal(await button('Structure view').getAttribute('aria-pressed'), 'true');
+  await button('Model view').click();
+  await button('Close settings').click();
   const storey = control('Storey');
-  const storeyInSettings = await storey.isVisible();
-  if (storeyInSettings) await storey.selectOption(room.storeyId);
-  if (await control('3D view').isVisible()) {
-    if (await button('Close panel').isVisible()) await button('Close panel').click();
-    else await button('View settings').click();
-  }
-  if (!storeyInSettings) await storey.selectOption(room.storeyId);
+  await storey.selectOption(room.storeyId);
   assert.equal(await page.evaluate(() => window.bimbo.getActiveStorey().id), room.storeyId);
 
   await switchViews();
@@ -183,6 +216,15 @@ try {
   await search.waitFor({ state: 'hidden' });
   assert.equal(await active(), 'survey-probe');
   const options = page.locator('.tool-options-strip');
+  await mainMenu.click();
+  assert.equal(await menu.getByRole('menuitemradio', { name: 'Русский' }).isDisabled(), true);
+  await menu.getByText('Language', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  assert.equal(await active(), 'survey-probe');
+  await mainMenu.click();
+  await page.mouse.click(700, 420);
+  await menu.waitFor({state:'hidden'});
+  assert.equal(await options.locator('output').innerText(), 'Waiting for point', 'Menu click consumed a pick');
   await options.getByLabel('Survey note').pressSequentially('wrf');
   assert.equal(await active(), 'survey-probe');
   const box = await canvas.boundingBox();
@@ -197,16 +239,28 @@ try {
   await options.getByText('Point received', { exact: true }).waitFor();
   await button('Select').click();
   await control('Survey note').waitFor({ state: 'hidden' });
-  await button('More').click();
-  await page.getByRole('option', { name: /Survey probe/ }).waitFor();
+  await button('Create').click();
+  await button('Survey probe').waitFor();
+  await page.keyboard.press('End');
+  assert.equal(await button('Survey probe').evaluate(b=>b===document.activeElement),true);
   await page.keyboard.press('Escape');
+  await button('Create').click();
   await button('Wall').click();
   assert.equal(await active(), 'wall');
-  await options.getByRole('spinbutton').waitFor();
+  await options.getByRole('spinbutton', {name:'Height (m)'}).waitFor();
+  await options.getByRole('spinbutton', {name:'Plane offset (m)'}).waitFor();
   await canvas.click();
   await page.keyboard.press('Escape');
   assert.equal(await active(), 'select');
 
+  for (const width of [320, 446, 471, 761, 981, 1021, 1121, 1281]) {
+    await page.setViewportSize({ width, height: 844 });
+    await checkLayout('toolbar breakpoints', true);
+    await mainMenu.click();
+    const box = await menu.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 844);
+    await page.keyboard.press('Escape');
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   await checkLayout('portrait', true);
   await showRoom(plant);

@@ -49,7 +49,7 @@ try {
     channel: process.env.BIMBO_BROWSER_CHANNEL || 'chrome',
     args: ['--enable-unsafe-swiftshader'],
   });
-  const page = await browser.newPage({ viewport: { width: 1512, height: 940 } });
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1512, height: 940 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
@@ -82,6 +82,7 @@ try {
     true,
   );
   await btn('Edit model').click();
+  await btn('Create').click();
   await btn('Place').click();
   await point.waitFor();
   await click(420, 420);
@@ -91,7 +92,8 @@ try {
   await page.waitForFunction(() => window.bimbo.getActiveTool() === 'select');
   assert.equal(await tool(), 'select');
   assert.equal(await current(), 1);
-  await btn('New project').click();
+  await btn('Main menu').click();
+  await page.getByRole('menuitem', { name: 'New project' }).click();
   await page.getByLabel('Project name').fill('Drawing QA');
   await page.getByLabel('Storeys').fill('2');
   await btn('Create project').click();
@@ -101,6 +103,7 @@ try {
   assert.notEqual(doc, 'studio');
   const original = await counts();
   assert.equal(original.Wall, 4);
+  await btn('Create').click();
   await btn('Wall').click();
   await point.waitFor();
   await page.getByLabel('Snap 100 mm').check();
@@ -141,6 +144,11 @@ try {
   );
   await choose(door.parent);
   await btn('Edit properties').click();
+  const propertyBounds = await dialog.boundingBox();
+  const toolbar = await page.locator('.top-actions').boundingBox();
+  assert.ok(toolbar.y > 0 && toolbar.y <= 20);
+  assert.equal(propertyBounds.y, toolbar.y);
+  assert.ok(Math.abs(propertyBounds.x + propertyBounds.width - toolbar.x - toolbar.width) <= 1);
   const field = page.getByLabel('Height (m)', { exact: true });
   await field.fill('2.85');
   await key('Control+z');
@@ -171,7 +179,10 @@ try {
   await ready(8);
   assert.deepEqual(await inspect(door.id), door);
   await btn('3D model').click();
+  await btn('Create').click();
   await btn('Polygon').click();
+  await page.waitForFunction(()=>document.querySelector('.viewport-canvas-host canvas').style.cursor==='crosshair');
+  await page.mouse.move(480,380);
   await point.waitFor();
   await click(480, 380);
   await btn('Done editing').click();
@@ -180,7 +191,9 @@ try {
   await btn('View settings').click();
   await btn('Orthographic').click();
   await btn('Left').click();
-  await page.getByLabel('Section axis').selectOption({ index: 2 });
+  await btn('Sections').click();
+  await btn('Cut Y').click();
+  await btn('View settings').click();
   await btn('Save view…').click();
   await page.getByLabel('View name').fill('West section');
   await btn('Save view').click();
@@ -190,7 +203,8 @@ try {
   assert.equal(await btn('Wall').count(), 0);
   await btn('View settings').click();
   await btn('West section').click();
-  assert.equal(await page.getByLabel('Section axis').inputValue(), 'Cut Y');
+  await btn('Sections').click();
+  assert.equal(await btn('Cut Y').getAttribute('aria-pressed'), 'true');
   await btn('View settings').click();
   assert.match(await btn('Orthographic').getAttribute('class'), /is-active/);
   await btn('Reset view').click();
@@ -205,7 +219,7 @@ try {
   await btn('Cancel').click();
   await btn('Edit properties').click();
   await page.getByLabel('Name', { exact: true }).fill('Stale edit');
-  const other = await browser.newPage();
+  const other = await browser.newPage({ locale: 'en-US' });
   await other.goto(page.url());
   await other.waitForFunction(() => window.bimbo?.revision() === 8);
   await other.getByRole('button', { name: 'Edit model', exact: true }).click();
@@ -228,13 +242,15 @@ try {
   await btn('View settings').click();
   assert.equal(await btn('West section').count(), 0);
   await btn('Close settings').click();
-  await btn('New project').click();
+  await btn('Main menu').click();
+  await page.getByRole('menuitem', { name: 'New project' }).click();
   await page.getByLabel('Project name').fill('Empty');
   await page.getByLabel('Start with a room on Level 1').uncheck();
   await btn('Create project').click();
   await dialog.waitFor({ state: 'hidden' });
   await ready(1);
   const empty = await counts();
+  await btn('Create').click();
   await btn('Wall').click();
   await point.waitFor();
   await click(420, 440);
@@ -245,6 +261,7 @@ try {
   await key('Control+z');
   await ready(3);
   assert.deepEqual(await counts(), empty);
+  await btn('Create').click();
   await btn('Route').click();
   await point.waitFor();
   await click(420, 400);

@@ -1,7 +1,8 @@
+import { t as tx } from '../i18n';
 import { el } from '../tools/helpers';
 import { button } from '../forms';
 import { icon } from '../icons';
-import { type EntityRecord, type RenderPlan } from '../api';
+import type { EntityRecord, EquipmentRow, RenderPlan } from '../api';
 import { Light, Shot, studio } from './scene';
 import { Finish } from './model';
 import { coordinates, example, mapCenter, fetchDistrict, readMap, valid, type Anchor } from './site';
@@ -35,7 +36,7 @@ function options<T extends string>(label: string, values: T[], apply: (v: T) => 
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', label);
   for (const value of values) {
-    const item = button(value, () => {
+    const item = button(tx(value), () => {
       for (const b of group.children) b.setAttribute('aria-pressed', String(item === b));
       apply(value);
     });
@@ -66,6 +67,7 @@ export function mount(
   items: EntityRecord[],
   signal: AbortSignal,
   services: boolean,
+  equipment: EquipmentRow[],
 ) {
   const host = el('div', 'presentation-render');
   const status = el('div', 'presentation-status');
@@ -74,24 +76,24 @@ export function mount(
     status.textContent = message;
   };
   const header = el('header', 'presentation-header');
-  const exit = button('Back', () => dialog.close());
+  const exit = button(tx('Back'), () => dialog.close());
   exit.prepend(icon('back'));
-  exit.title = 'Back to workspace (Esc)';
+  exit.title = tx('Back to workspace (Esc)');
   const project = el('div', 'presentation-project');
-  project.append(el('strong', '', title), el('small', '', 'Presentation · Revision ' + plan.revision));
+  project.append(el('strong', '', title), el('small', '', tx('Presentation · Revision ') + plan.revision));
   const panel = el('aside', 'presentation-panel');
   panel.hidden = true;
-  const settings = button('Scene', () => showPanel(panel.hidden));
+  const settings = button(tx('Scene'), () => showPanel(panel.hidden));
   settings.prepend(icon('settings'));
   const close = button('', () => showPanel(false));
   close.append(icon('close'));
-  close.setAttribute('aria-label', 'Close scene settings');
+  close.setAttribute('aria-label', tx('Close scene settings'));
   const showPanel = (open: boolean) => {
     panel.hidden = !open;
     settings.setAttribute('aria-expanded', String(open));
   };
   const top = el('div', 'presentation-title');
-  top.append(el('strong', '', 'Scene settings'), close);
+  top.append(el('strong', '', tx('Scene settings')), close);
   panel.append(top);
   header.append(exit, project, settings);
   const credit = el('div', 'presentation-credit');
@@ -103,12 +105,17 @@ export function mount(
   credit.append(label, attribution);
   attribution.hidden = true;
   dialog.replaceChildren(host, header, panel, status, credit);
+  // A connected fitting is part of its run. Other families such as kitchens stay visible.
+  const fittings = new Set(equipment
+    .filter(e => ['drain', 'pipeFitting', 'ductFitting'].includes(e.category) && e.ports.some(p => p.occupied))
+    .map(e => e.id));
   const scene = studio(
     host,
     plan,
     items.filter(i => i.type === 'Material'),
     signal,
     notice,
+    fittings,
   );
   if (services) scene.model.services.visible = true;
   const projectSite = items.find(i => i.type === 'Site');
@@ -131,7 +138,7 @@ export function mount(
   scene.shot(shot);
   link();
   const time = options(
-    'Lighting',
+    tx('Lighting'),
     Object.values(Light),
     value => {
       scene.lighting(value);
@@ -141,7 +148,7 @@ export function mount(
     light,
   );
   const cameras = options(
-    'Camera',
+    tx('Camera'),
     Object.values(Shot),
     value => {
       scene.shot(value);
@@ -150,7 +157,7 @@ export function mount(
     },
     shot,
   );
-  const orbit = button('Orbit', () => {
+  const orbit = button(tx('Orbit'), () => {
     const active = orbit.getAttribute('aria-pressed') !== 'true';
     orbit.setAttribute('aria-pressed', String(active));
     scene.orbit(active);
@@ -168,8 +175,8 @@ export function mount(
     if (active) showPanel(false);
     dialog.classList.toggle('clean', active);
     clean.setAttribute('aria-pressed', String(active));
-    clean.setAttribute('aria-label', active ? 'Show controls' : 'Hide controls');
-    clean.title = (active ? 'Show controls' : 'Hide controls') + ' (F)';
+    clean.setAttribute('aria-label', active ? tx('Show controls') : tx('Hide controls'));
+    clean.title = (active ? tx('Show controls') : tx('Hide controls')) + ' (F)';
   };
   cleanView(false);
   dialog.addEventListener('keydown', e => {
@@ -187,25 +194,25 @@ export function mount(
   });
   dialog.append(cameras, clean);
   panel.append(
-    el('h3', '', 'Light'),
-    slider('Sun direction', -57, -180, 180, scene.sun),
-    slider('Exposure', 100, 40, 190, v => scene.exposure(v / 100)),
-    el('h3', '', 'Wall finish'),
-    options('Wall finish', Object.values(Finish), v => {
+    el('h3', '', tx('Light')),
+    slider(tx('Sun direction'), -57, -180, 180, scene.sun),
+    slider(tx('Exposure'), 100, 40, 190, v => scene.exposure(v / 100)),
+    el('h3', '', tx('Wall finish')),
+    options(tx('Wall finish'), Object.values(Finish), v => {
       scene.model.finish(v);
       scene.redraw();
     }),
   );
   if (scene.model.services.children.length)
     panel.append(
-      toggle('Show building services', scene.model.services.visible, show => {
+      toggle(tx('Show building services'), scene.model.services.visible, show => {
         scene.model.services.visible = show;
         scene.redraw();
       }),
     );
   if (scene.site.props.children.length)
     panel.append(
-      toggle('Garden & path', scene.site.props.visible, show => {
+      toggle(tx('Garden & path'), scene.site.props.visible, show => {
         scene.site.props.visible = show;
         scene.redraw();
       }),
@@ -214,10 +221,10 @@ export function mount(
   const info = el('div', 'presentation-map-info');
   const mapLabel = el('div', 'presentation-note');
   const origin = site ?? example;
-  const lat = coordinate('Latitude', origin.latitude, -90, 90);
-  const lon = coordinate('Longitude', origin.longitude, -180, 180);
+  const lat = coordinate(tx('Latitude'), origin.latitude, -90, 90);
+  const lon = coordinate(tx('Longitude'), origin.longitude, -180, 180);
   const north = coordinate(
-    'True north (°)',
+    tx('True north (°)'),
     Number(((origin.trueNorthRad * 180) / Math.PI).toFixed(7)),
     -360,
     360,
@@ -225,31 +232,31 @@ export function mount(
   const fields = el('div', 'presentation-position');
   fields.append(lat.field, lon.field, north.field);
   const originType = el('select');
-  originType.setAttribute('aria-label', 'Map origin');
-  originType.add(new Option('Building centre', 'building'));
-  originType.add(new Option('Model origin (0, 0)', 'model'));
+  originType.setAttribute('aria-label', tx('Map origin'));
+  originType.add(new Option(tx('Building centre'), 'building'));
+  originType.add(new Option(tx('Model origin (0, 0)'), 'model'));
   originType.value = site ? 'model' : 'building';
   const actions = el('div', 'presentation-actions');
   let reset: HTMLButtonElement | undefined;
-  const local = button('Example', () => void load(Source.Demo));
-  const clear = button('No map', () => {
+  const local = button(tx('Example'), () => void load(Source.Demo));
+  const clear = button(tx('No map'), () => {
     pending?.abort();
     pending = undefined;
     originType.disabled = lat.input.disabled = lon.input.disabled = north.input.disabled = false;
     scene.replace([]);
     info.textContent = '';
-    label.textContent = 'Garden';
+    label.textContent = tx('Garden');
     attribution.hidden = true;
-    mapLabel.textContent = 'No map loaded.';
+    mapLabel.textContent = tx('No map loaded.');
     download.disabled = false;
     if (reset) reset.disabled = false;
   });
-  const download = button('Load OSM', () => void load(Source.Online));
+  const download = button(tx('Load OSM'), () => void load(Source.Online));
   const file = el('input');
   file.type = 'file';
   file.accept = '.json,application/json';
   file.hidden = true;
-  const open = button('Open JSON…', () => file.click());
+  const open = button(tx('Open JSON…'), () => file.click());
   file.onchange = () => {
     const f = file.files?.[0];
     if (f) void load(Source.File, f);
@@ -257,7 +264,7 @@ export function mount(
   };
   actions.append(download, open, local, clear, file);
   panel.append(
-    el('h3', '', 'Surroundings'),
+    el('h3', '', tx('Surroundings')),
     info,
     fields,
     originType,
@@ -266,15 +273,15 @@ export function mount(
     el(
       'div',
       'presentation-note',
-      'Load OSM sends a 420 m map area to VK Maps Overpass. You can also open a local OSM JSON extract. Heights without survey data are approximate.',
+      tx('Load OSM sends a 420 m map area to VK Maps Overpass. You can also open a local OSM JSON extract. Heights without survey data are approximate.'),
     ),
   );
   if (site) {
-    label.textContent = 'Site coordinates available';
-    mapLabel.textContent = 'Site coordinates filled from this project.';
-    reset = button('Use project coordinates', () => {
+    label.textContent = tx('Site coordinates available');
+    mapLabel.textContent = tx('Site coordinates filled from this project.');
+    reset = button(tx('Use project coordinates'), () => {
       setInputs(site, 'model');
-      mapLabel.textContent = 'Select Load OSM to update.';
+      mapLabel.textContent = tx('Select Load OSM to update.');
     });
     panel.append(reset);
   }
@@ -308,9 +315,9 @@ export function mount(
     originType.disabled = lat.input.disabled = lon.input.disabled = north.input.disabled = true;
     if (reset) reset.disabled = true;
     download.disabled = true;
-    mapLabel.textContent = 'Loading streets and buildings…';
+    mapLabel.textContent = tx('Loading streets and buildings…');
     try {
-      if (f && f.size > 16 * 1024 * 1024) throw Error('Choose a smaller local map (up to 16 MB).');
+      if (f && f.size > 16 * 1024 * 1024) throw Error(tx('Choose a smaller local map (up to 16 MB).'));
       let raw: unknown;
       if (f) raw = JSON.parse(await f.text());
       else if (sample)
@@ -322,22 +329,22 @@ export function mount(
       if (
         !features.some(f => f.points.some(p => Math.hypot(p.x - scene.center.x, p.y - scene.center.y) < 420))
       )
-        throw Error('Map lies outside the scene. Check the centre and origin.');
+        throw Error(tx('Map lies outside the scene. Check the centre and origin.'));
       const next = scene.replace(features);
       if (!next) return;
       label.textContent = sample
-        ? 'Moscow · Example'
-        : (f ? 'Local map · ' : '') + anchor.latitude.toFixed(5) + ', ' + anchor.longitude.toFixed(5);
+        ? tx('Moscow · Example')
+        : (f ? tx('Local map · ') : '') + anchor.latitude.toFixed(5) + ', ' + anchor.longitude.toFixed(5);
       attribution.hidden = false;
-      info.textContent = next.buildings + ' buildings · ' + next.streets + ' street segments';
-      mapLabel.textContent = sample ? 'Khamovniki, Moscow · Example location' : 'Map loaded for this view.';
+      info.textContent = next.buildings + tx(' buildings · ') + next.streets + tx(' street segments');
+      mapLabel.textContent = sample ? tx('Khamovniki, Moscow · Example location') : tx('Map loaded for this view.');
     } catch (error) {
       if (pending !== request || signal.aborted) return;
       mapLabel.textContent =
         error instanceof TypeError || request.signal.aborted
-          ? 'Could not reach Overpass. Retry or open a local OSM JSON file.'
+          ? tx('Could not reach Overpass. Retry or open a local OSM JSON file.')
           : String(error);
-      if (sample && attribution.hidden) label.textContent = 'Example unavailable';
+      if (sample && attribution.hidden) label.textContent = tx('Example unavailable');
     } finally {
       clearTimeout(timeout);
       if (pending === request) {

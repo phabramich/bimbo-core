@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import type { BimboTool } from '../sdk';
 import { storeyContext, toLocal, toWorld } from './storey';
 import { el, sdk, type Point2, type Point3 } from './helpers';
@@ -9,20 +10,21 @@ export function createOpeningTool(): BimboTool {
   let height = 2.1;
   let sillHeight = 0.0;
 
-  const runLoop = async (token: number) => {
+  const runLoop = async (token: number, selectionId?: string) => {
     const bimbo = sdk();
-    let prompt = 'Select the wall for your opening';
+    let prompt = tx('Select the wall for your opening');
     while (session === token) {
       bimbo.showStatus(prompt);
-      prompt = 'Select the wall for your opening';
-      const wallId = await bimbo.pickEntity();
+      prompt = tx('Select the wall for your opening');
+      const wallId = selectionId ?? (await bimbo.pickEntity());
+      selectionId = undefined;
       if (session !== token || !wallId) return;
 
       try {
         const insp = await bimbo.inspect(wallId);
         if (session !== token) return;
         if (insp.entity.type !== 'Wall') {
-          prompt = `Select a wall instead of “${insp.entity.name}”`;
+          prompt = `${tx('Select a wall instead of')} “${insp.entity.name}”`;
           continue;
         }
         await bimbo.select(wallId);
@@ -30,7 +32,7 @@ export function createOpeningTool(): BimboTool {
 
         const curve = insp.entity.curve as { kind: string; start: Point2; end: Point2 };
         if (curve.kind !== 'line' || !insp.entity.parent) {
-          prompt = 'Choose a straight wall';
+          prompt = tx('Choose a straight wall');
           continue;
         }
         const { owner, frames, elevation } = await storeyContext(insp.entity.parent, insp.revision, []);
@@ -48,7 +50,7 @@ export function createOpeningTool(): BimboTool {
           const offset = along - width * 0.5;
           if (distance > 0.6 || offset < 0 || offset + width > len) {
             bimbo.clearPreview();
-            bimbo.showStatus('Point to the wall base · Keep the full opening inside the wall');
+            bimbo.showStatus(tx('Point to the wall base · Keep the full opening inside the wall'));
             return null;
           }
           const corner = (s: number, h: number): Point3 => {
@@ -72,10 +74,10 @@ export function createOpeningTool(): BimboTool {
             },
           ]);
           bimbo.setPreviewLines([{ points, closed: true, color: '#125ee1' }]);
-          bimbo.showStatus(insp.entity.name + ' · Offset ' + offset.toFixed(3) + ' m');
+          bimbo.showStatus(insp.entity.name + tx(' · Offset ') + offset.toFixed(3) + tx(' m'));
           return offset;
         }
-        bimbo.showStatus(insp.entity.name + ' · Pick the centre along the base of this wall');
+        bimbo.showStatus(insp.entity.name + tx(' · Pick the centre along the base of this wall'));
         let offsetAlongAxis: number | null = null;
         while (offsetAlongAxis === null) {
           const pt = await bimbo.pickPoint(z, preview);
@@ -83,22 +85,22 @@ export function createOpeningTool(): BimboTool {
           offsetAlongAxis = preview(pt);
         }
         const accepted = await bimbo.review(
-          'Add ' + kind + ' to ' + insp.entity.name + '?',
+          (kind === 'door' ? tx('Add door to ') : tx('Add window to ')) + insp.entity.name + '?',
           width +
             ' × ' +
             height +
-            ' m · Sill ' +
+            tx(' m · Sill ') +
             sillHeight +
-            ' m · Offset ' +
+            tx(' m · Offset ') +
             offsetAlongAxis.toFixed(3) +
-            ' m',
+            tx(' m'),
         );
         if (session !== token) return;
         if (!accepted) {
           bimbo.setActiveTool('select');
           return;
         }
-        if (bimbo.revision() !== insp.revision) throw Error('Wall changed. Select again.');
+        if (bimbo.revision() !== insp.revision) throw Error(tx('Wall changed. Select again.'));
         await bimbo.commit({
           type: 'createOpening',
           wallId,
@@ -111,33 +113,33 @@ export function createOpeningTool(): BimboTool {
         });
         if (session === token) {
           bimbo.setActiveTool('select');
-          bimbo.showStatus('Opening placed · Ctrl / ⌘ Z to undo');
+          bimbo.showStatus(tx('Opening placed · Ctrl / ⌘ Z to undo'));
         }
         return;
       } catch (err) {
         if (token !== session) return;
         bimbo.clearPreview();
-        prompt = `Could not place opening · ${err instanceof Error ? err.message : String(err)}`;
+        prompt = `${tx('Could not place opening')} · ${err instanceof Error ? err.message : String(err)}`;
       }
     }
   };
 
   return {
     id: 'opening',
-    label: 'Opening',
+    label: tx('Opening'),
     hotkey: 'O',
-    hint: 'Choose a door or window, select a wall, then click the opening centre.',
-    onActivate: () => {
-      void runLoop(++session);
+    hint: tx('Choose a door or window, select a wall, then click the opening centre.'),
+    onActivate: (selectionId) => {
+      void runLoop(++session, selectionId);
     },
     onDeactivate: () => {
       ++session;
     },
     renderOptions: container => {
       const kindSelect = el('select', 'tool-opt-select');
-      kindSelect.setAttribute('aria-label', 'Opening type');
+      kindSelect.setAttribute('aria-label', tx('Opening type'));
       for (const optVal of ['door', 'window'] as const) {
-        const opt = el('option', undefined, optVal === 'door' ? 'Door' : 'Window');
+        const opt = el('option', undefined, optVal === 'door' ? tx('Door') : tx('Window'));
         opt.value = optVal;
         if (optVal === kind) opt.selected = true;
         kindSelect.append(opt);
@@ -193,12 +195,12 @@ export function createOpeningTool(): BimboTool {
         else sInput.value = String(sillHeight);
       });
 
-      const wLbl = el('label', 'tool-opt-label', 'Width (m)');
+      const wLbl = el('label', 'tool-opt-label', tx('Width (m)'));
       wLbl.append(wInput);
-      const hLbl = el('label', 'tool-opt-label', 'Height (m)');
+      const hLbl = el('label', 'tool-opt-label', tx('Height (m)'));
       hLbl.append(hInput);
-      const sLbl = el('label', 'tool-opt-label', 'Sill (m)');
-      sLbl.title = 'Distance from the wall base to the bottom of the opening';
+      const sLbl = el('label', 'tool-opt-label', tx('Sill (m)'));
+      sLbl.title = tx('Distance from the wall base to the bottom of the opening');
       sLbl.append(sInput);
 
       container.append(kindSelect, wLbl, hLbl, sLbl);

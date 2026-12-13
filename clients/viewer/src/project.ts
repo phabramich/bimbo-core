@@ -1,3 +1,4 @@
+import { t as tx } from './i18n';
 import type { StoreyOverview } from './api';
 import { draft, functions } from './forms';
 import { sdk } from './tools/helpers';
@@ -19,22 +20,22 @@ const rectangle = (x: number, y: number, w: number, h: number) => ({
 // All dimensions here are in the storey frame. Four separate walls leave
 // their IDs available as opening hosts in the same transaction.
 function roomFields(d: ReturnType<typeof draft>, newBuilding: boolean) {
-  const name = d.text('Room name', 'Studio');
-  const use = d.select('Use', 'office', functions);
-  const w = d.number('Inside width (m)', 6, 0.5);
-  const h = d.number('Inside depth (m)', 4, 0.5);
-  const x = d.number('Corner X (m)', 0);
-  const y = d.number('Corner Y (m)', 0);
+  const name = d.text(tx('Room name'), 'Studio');
+  const use = d.select(tx('Use'), 'office', functions);
+  const w = d.number(tx('Inside width (m)'), 6, 0.5);
+  const h = d.number(tx('Inside depth (m)'), 4, 0.5);
+  const x = d.number(tx('Corner X (m)'), 0);
+  const y = d.number(tx('Corner Y (m)'), 0);
   const area = d.note('');
   const update = () => {
     const size = w.valueAsNumber * h.valueAsNumber;
-    area.textContent = Number.isFinite(size) && size > 0 ? size.toFixed(2) + ' m² inside the wall faces' : '';
+    area.textContent = Number.isFinite(size) && size > 0 ? size.toFixed(2) + tx(' m² inside the wall faces') : '';
   };
   w.oninput = h.oninput = update;
   update();
-  const floor = d.check('Add floor slab · 200 mm', newBuilding);
-  const walls = d.check('Add enclosing walls · 200 mm', newBuilding);
-  const openings = d.check('Include entrance and window', newBuilding);
+  const floor = d.check(tx('Add floor slab · 200 mm'), newBuilding);
+  const walls = d.check(tx('Add enclosing walls · 200 mm'), newBuilding);
+  const openings = d.check(tx('Include entrance and window'), newBuilding);
   walls.onchange = () => {
     openings.disabled = !walls.checked;
   };
@@ -51,7 +52,7 @@ function roomFields(d: ReturnType<typeof draft>, newBuilding: boolean) {
     const t = 0.2;
     const inset = walls.checked ? t : 0;
     const heightClear = height - (floor.checked ? t : 0);
-    if (heightClear <= 0) throw Error('The storey is lower than the floor thickness.');
+    if (heightClear <= 0) throw Error(tx('The storey is lower than the floor thickness.'));
     items.push({
       intent: {
         type: 'createSpace',
@@ -131,7 +132,7 @@ function roomFields(d: ReturnType<typeof draft>, newBuilding: boolean) {
     );
     if (openings.checked) {
       if (width < 1.6 || heightClear < 2.32)
-        throw Error('For these openings use at least 1.6 m width and 2.32 m clear height.');
+        throw Error(tx('For these openings use at least 1.6 m width and 2.32 m clear height.'));
       items.push(
         {
           intent: {
@@ -163,13 +164,13 @@ function roomFields(d: ReturnType<typeof draft>, newBuilding: boolean) {
 }
 
 export function projectSetup(create: (name: string, intent: unknown) => Promise<void>, emptyName?: string) {
-  const d = draft(emptyName ? 'Set up building' : 'New project', emptyName ? 'Set up' : 'Create project');
-  const name = d.text(emptyName ? 'Building name' : 'Project name', emptyName ?? 'Untitled project');
-  const count = d.number('Storeys', 1, 1);
+  const d = draft(emptyName ? tx('Set up building') : tx('New project'), emptyName ? tx('Set up') : tx('Create project'));
+  const name = d.text(emptyName ? tx('Building name') : tx('Project name'), emptyName ?? tx('Untitled project'));
+  const count = d.number(tx('Storeys'), 1, 1);
   count.max = '100';
   count.step = '1';
-  const height = d.number('Floor to floor (m)', 3.2, 0.3);
-  const starter = d.check('Start with a room on Level 1', true);
+  const height = d.number(tx('Floor to floor (m)'), 3.2, 0.3);
+  const starter = d.check(tx('Start with a room on Level 1'), true);
   const start = d.body.childElementCount;
   const room = roomFields(d, true);
   const extra = Array.from(d.body.children).slice(start) as HTMLElement[];
@@ -203,13 +204,14 @@ export function addRoom(storey: StoreyOverview, done: () => void) {
   const b = sdk(),
     doc = b.docId(),
     rev = b.revision();
-  const d = draft('Add room', 'Create room');
+  const d = draft(tx('Add room'), tx('Create room'));
+  d.dialog.classList.add('property-edit');
   d.note(storey.name + ' · corner is relative to the storey origin.');
   const room = roomFields(d, false);
   d.open(async () => {
     const items: Step[] = [];
     room(storey.id, storey.height, items);
-    if (b.docId() !== doc || b.revision() !== rev) throw Error('Project changed. Reopen Add room.');
+    if (b.docId() !== doc || b.revision() !== rev) throw Error(tx('Project changed. Reopen Add room.'));
     await b.commit({ type: 'batch', items });
     if (b.docId() === doc) done();
   });

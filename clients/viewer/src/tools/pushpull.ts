@@ -1,7 +1,8 @@
+import { t as tx } from '../i18n';
 import type { BimboTool } from '../sdk';
 import { el, sdk } from './helpers';
 
-const PUSHPULL_TYPES = new Set(['Wall', 'CurtainWall', 'Column', 'Stair', 'Space', 'Mass', 'Slab', 'Roof']);
+export const PUSHPULL_TYPES = new Set(['Wall', 'CurtainWall', 'Column', 'Stair', 'Space', 'Mass', 'Slab', 'Roof']);
 
 export function createPushPullTool(): BimboTool {
   let session = 0;
@@ -13,7 +14,7 @@ export function createPushPullTool(): BimboTool {
 
   const updateTargetUi = () => {
     if (targetLabelEl) {
-      targetLabelEl.textContent = targetId ? targetName || 'Selected element' : 'No selection';
+      targetLabelEl.textContent = targetId ? targetName || tx('Selected element') : tx('No selection');
       targetLabelEl.title = targetId ?? '';
     }
   };
@@ -23,20 +24,20 @@ export function createPushPullTool(): BimboTool {
     const id = targetId;
     const token = session;
     if (!id) {
-      bimbo.showStatus('Select an element to adjust its height or elevation');
+      bimbo.showStatus(tx('Select an element to adjust its height or elevation'));
       return;
     }
     try {
       const ok = await bimbo.review(
-        'Adjust ' + targetName + '?',
-        'Height or elevation change · ' + dz + ' m',
+        tx('Adjust ') + targetName + '?',
+        tx('Height or elevation change · ') + dz + tx(' m'),
       );
       if (token !== session) return;
       if (!ok) {
         bimbo.setActiveTool('select');
         return;
       }
-      if (revision !== bimbo.revision()) throw Error('Selection changed. Select again.');
+      if (revision !== bimbo.revision()) throw Error(tx('Selection changed. Select again.'));
       await bimbo.commit({
         type: 'pushPullEntity',
         entityId: id,
@@ -44,15 +45,15 @@ export function createPushPullTool(): BimboTool {
       });
       if (token === session) {
         bimbo.setActiveTool('select');
-        bimbo.showStatus('Applied ' + dz + ' m · Ctrl / ⌘ Z to undo');
+        bimbo.showStatus(tx('Applied ') + dz + tx(' m · Ctrl / ⌘ Z to undo'));
       }
     } catch (err) {
       if (token !== session) return;
-      bimbo.showStatus(`Could not adjust element · ${err instanceof Error ? err.message : String(err)}`);
+      bimbo.showStatus(`${tx('Could not adjust element')} · ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
-  const runLoop = async (token: number) => {
+  const runLoop = async (token: number, selectionId?: string) => {
     const bimbo = sdk();
     targetId = null;
     targetName = '';
@@ -62,11 +63,12 @@ export function createPushPullTool(): BimboTool {
       bimbo.showStatus(
         prompt ||
           (targetId
-            ? 'Use ±0.5 m, apply a custom change or select another element'
-            : 'Select a wall, column, stair, room, mass, slab or roof'),
+            ? tx('Use ±0.5 m, apply a custom change or select another element')
+            : tx('Select a wall, column, stair, room, mass, slab or roof')),
       );
       prompt = '';
-      const picked = await bimbo.pickEntity();
+      const picked = selectionId ?? (await bimbo.pickEntity());
+      selectionId = undefined;
       if (token !== session || !picked) return;
       targetId = null;
       updateTargetUi();
@@ -74,7 +76,7 @@ export function createPushPullTool(): BimboTool {
         const insp = await bimbo.inspect(picked);
         if (token !== session) return;
         if (!PUSHPULL_TYPES.has(insp.entity.type)) {
-          prompt = `Cannot adjust “${insp.entity.name}” · Select another element`;
+          prompt = `${tx('Cannot adjust')} “${insp.entity.name}” · ${tx('Select another element')}`;
           continue;
         }
         revision = insp.revision;
@@ -83,18 +85,18 @@ export function createPushPullTool(): BimboTool {
         updateTargetUi();
         await bimbo.select(picked);
       } catch (err) {
-        prompt = `Could not inspect element · ${err instanceof Error ? err.message : String(err)}`;
+        prompt = `${tx('Could not inspect element')} · ${err instanceof Error ? err.message : String(err)}`;
       }
     }
   };
 
   return {
     id: 'pushpull',
-    label: 'Push/Pull',
+    label: tx('Push/Pull'),
     hotkey: 'P',
-    hint: 'Adjust height, or change the elevation of a slab or roof.',
-    onActivate: () => {
-      void runLoop(++session);
+    hint: tx('Adjust height, or change the elevation of a slab or roof.'),
+    onActivate: (selectionId) => {
+      void runLoop(++session, selectionId);
     },
     onDeactivate: () => {
       ++session;
@@ -113,8 +115,8 @@ export function createPushPullTool(): BimboTool {
       targetLabelEl.setAttribute('role', 'status');
       updateTargetUi();
 
-      const dzLbl = el('label', 'tool-opt-label', 'Change (m)');
-      dzLbl.title = 'Enter a positive value to raise or a negative value to lower';
+      const dzLbl = el('label', 'tool-opt-label', tx('Change (m)'));
+      dzLbl.title = tx('Enter a positive value to raise or a negative value to lower');
       const dzInput = el('input', 'tool-opt-input');
       dzInput.type = 'number';
       dzInput.step = '0.1';
@@ -125,17 +127,17 @@ export function createPushPullTool(): BimboTool {
       });
       dzLbl.append(dzInput);
 
-      const minusBtn = el('button', 'btn', '−0.5 m');
-      minusBtn.setAttribute('aria-label', 'Decrease by 0.5 m');
+      const minusBtn = el('button', 'btn', '−0.5' + tx(' m'));
+      minusBtn.setAttribute('aria-label', tx('Decrease by 0.5 m'));
       minusBtn.addEventListener('click', () => {
         void applyDelta(-0.5);
       });
-      const plusBtn = el('button', 'btn', '+0.5 m');
-      plusBtn.setAttribute('aria-label', 'Increase by 0.5 m');
+      const plusBtn = el('button', 'btn', '+0.5' + tx(' m'));
+      plusBtn.setAttribute('aria-label', tx('Increase by 0.5 m'));
       plusBtn.addEventListener('click', () => {
         void applyDelta(0.5);
       });
-      const applyBtn = el('button', 'btn', 'Apply');
+      const applyBtn = el('button', 'btn', tx('Apply'));
       applyBtn.setAttribute('aria-keyshortcuts', 'Enter');
       applyBtn.addEventListener('click', () => {
         const v = Number(dzInput.value);

@@ -1,3 +1,6 @@
+import { Axis, Snap, SnapIndex, type WorkPlane, type Pick } from './snapping';
+import { t as tx } from './i18n';
+import type { Cut } from './sections';
 import { Display, roomColor } from './coordination';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -57,7 +60,8 @@ type ActivePick =
   | { kind: 'entity'; resolve: (id: string | null) => void }
   | {
       kind: 'point';
-      zPlane: number | undefined;
+      work: WorkPlane | undefined;
+      draft: Point3[];
       onHover?: (pt: Point3) => void;
       resolve: (pt: Point3 | null) => void;
     };
@@ -150,9 +154,13 @@ export class BimViewport {
   private edgeBatch: EdgeBatchRecord | null = null;
   private batchHighlights: BatchHighlight[] = [];
   private readonly raycaster = new THREE.Raycaster();
+  snapToObjects = true;
+  private snapIndex = new SnapIndex();
   snapToGrid = false;
   private clickPointer: number | null = null;
   private readonly workPlane = new THREE.Group();
+  private hoverPointer: PointerEvent | null = null;
+  private refreshHover?: number;
   private readonly cursorDot = document.createElement('span');
   private readonly cursorLabel = document.createElement('span');
   private readonly pointerDownPos = new THREE.Vector2();
@@ -174,7 +182,7 @@ export class BimViewport {
     new THREE.ShadowMaterial({ color: '#334761', opacity: 0.15, depthWrite: false }),
   );
   private hasBuilding = false;
-  private cut: THREE.Plane | null = null;
+  private cuts: THREE.Plane[] = [];
 
   private applySeq = 0;
   private rafId = 0;
@@ -206,7 +214,16 @@ export class BimViewport {
     this.cursorLabel.hidden = true;
     this.cursorDot.className = 'plane-dot';
     this.cursorDot.hidden = true;
-    this.container.append(this.renderer.domElement, this.labels, this.cursorLabel, this.cursorDot);
+    this.dimension.className = 'dimension';
+    this.dimension.hidden = true;
+    this.dimension.append(this.dimensionText);
+    this.container.append(
+      this.renderer.domElement,
+      this.labels,
+      this.dimension,
+      this.cursorLabel,
+      this.cursorDot,
+    );
     this.scene.add(this.workPlane);
 
     const width = Math.max(container.clientWidth, 1);
@@ -261,6 +278,7 @@ export class BimViewport {
     this.resizeObserver.observe(this.container);
 
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.addEventListener('pointerleave', this.hideCursor);
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('keydown', this.onKeyDown);
@@ -268,9 +286,24 @@ export class BimViewport {
     this.animate();
   }
 
+  private panning = false;
+
+  setPanMode(on: boolean) {
+    this.panning = on;
+    this.configureDrag(this.controls);
+    this.container.classList.toggle('panning', on);
+  }
+
+  private configureDrag(ctrl: OrbitControls) {
+    ctrl.mouseButtons.LEFT = this.panning ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
+    ctrl.touches.ONE = this.panning ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE;
+  }
+
   private createControls(camera: THREE.PerspectiveCamera | THREE.OrthographicCamera): OrbitControls {
     const ctrl = new OrbitControls(camera, this.renderer.domElement);
     ctrl.enableDamping = true;
+    ctrl.zoomToCursor = true;
+    this.configureDrag(ctrl);
     ctrl.dampingFactor = 0.08;
     ctrl.screenSpacePanning = true;
     ctrl.maxDistance = 2000;
@@ -279,6 +312,16 @@ export class BimViewport {
     ctrl.addEventListener('change', () => {
       this.fittedPreset = null;
       camera.updateMatrixWorld();
+      // A stationary pointer receives no new move event after wheel zoom or damping.
+      // Refresh once the camera settles so the marker matches the next click.
+      if (this.hoverPointer) {
+        this.cursorDot.hidden = this.cursorLabel.hidden = true;
+        window.clearTimeout(this.refreshHover);
+        this.refreshHover = window.setTimeout(() => {
+          if (this.hoverPointer) this.onPointerMove(this.hoverPointer);
+        }, 60);
+      }
+      this.projectDimension();
       this.onCameraChange?.();
     });
     ctrl.update();
@@ -356,6 +399,7 @@ export class BimViewport {
     // Keep an automatically composed view intact on a narrow screen. A manual
     // orbit, pan, zoom or focus belongs to the user and survives panel changes.
     if (this.fittedPreset && this.worldBounds) this.setViewPreset(this.fittedPreset);
+    this.projectDimension();
   }
 
   presentationOpen = false;
@@ -513,8 +557,8 @@ export class BimViewport {
 
   selectable(id: string): boolean {
     if (!this.isSolid(id) || (this.types.get(id) === 'Space' && !this.showSpaces)) return false;
-    const bounds = this.cut && this.computeEntityBox(id);
-    return !this.cut || !bounds || this.cut.distanceToPoint(bounds.min) >= 0;
+    const bounds = this.cuts.length && this.computeEntityBox(id);
+    return !bounds || this.kept(bounds);
   }
 
   inView(id: string): boolean {
@@ -525,7 +569,7 @@ export class BimViewport {
   setRoomLabels(rooms: RoomRow[], zone: string): void {
     this.labels.replaceChildren();
     this.roomTags = [];
-    const rows = new Map(rooms.map(room => [room.id, room]));
+    const rows = new Map(rooms.map((room) => [room.id, room]));
     for (const mesh of this.spacesGroup.children) {
       if (!(mesh instanceof THREE.Mesh)) continue;
       const room = rows.get(mesh.userData.entityId);
@@ -562,11 +606,9 @@ export class BimViewport {
       if (item.tag) item.tag.hidden = true;
       if (occupied.length >= 80) continue;
       pt.copy(center);
-      if (this.cut) {
-        const axis = this.cut.normal;
-        const low = -axis.dot(box.min);
-        if (low >= this.cut.constant) continue;
-        if (this.cut.distanceToPoint(pt) < 0) this.cut.projectPoint(pt, pt);
+      if (!this.kept(box)) continue;
+      for (const plane of this.cuts) {
+        if (plane.distanceToPoint(pt) < 0) plane.projectPoint(pt, pt);
       }
       pt.project(camera);
       const x = ((1 + pt.x) * width) / 2;
@@ -574,7 +616,7 @@ export class BimViewport {
       if (Math.abs(pt.z) > 1 || x < 60 || x > width - 60 || middle < 0 || middle > height) continue;
       // Try a small nudge within half a label height before dropping a crowded tag.
       const y = [middle, middle - 20, middle + 20].find(
-        candidate =>
+        (candidate) =>
           candidate >= 72 &&
           candidate <= height - 90 &&
           !occupied.some(([a, b]) => Math.abs(a - x) < 120 && Math.abs(b - candidate) < 42),
@@ -587,7 +629,7 @@ export class BimViewport {
         label.title = room.name;
         const name = document.createElement('strong');
         name.textContent = room.name;
-        label.append(name, [room.number, room.areaM2.toFixed(2) + ' m²'].filter(Boolean).join(' · '));
+        label.append(name, [room.number, room.areaM2.toFixed(2) + tx(' m²')].filter(Boolean).join(' · '));
         label.onclick = () => this.callbacks.onSelectEntity(room.id);
         this.labels.append(label);
         item.tag = label;
@@ -603,15 +645,22 @@ export class BimViewport {
     return { min: this.worldBounds.min.toArray(), max: this.worldBounds.max.toArray() };
   }
 
-  setSection(axis: number, position: number): void {
+  private kept(bounds: THREE.Box3) {
+    // All cuts are axis-aligned. Check the farthest corner on the retained side.
+    return this.cuts.every(
+      (p) => Math.max(p.distanceToPoint(bounds.min), p.distanceToPoint(bounds.max)) >= 0,
+    );
+  }
+
+  setSections(cuts: Cut[]) {
     this.labelCamera = '';
-    this.cut = null;
-    if (axis >= 0 && axis <= 2 && Number.isFinite(position)) {
-      const normal = new THREE.Vector3().setComponent(axis, -1);
-      this.cut = new THREE.Plane(normal, position);
-    }
-    this.renderer.clippingPlanes = this.cut ? [this.cut] : [];
-    this.ground.visible = this.hasBuilding && !this.cut;
+    this.cuts = cuts.map(({ axis, position, flip }) => {
+      const sign = flip ? 1 : -1;
+      return new THREE.Plane(new THREE.Vector3().setComponent(axis, sign), -sign * position);
+    });
+    this.renderer.clippingPlanes = this.cuts;
+    this.projectDimension();
+    this.ground.visible = this.hasBuilding && !this.cuts.length;
   }
 
   private isSolid(id: string): boolean {
@@ -620,6 +669,7 @@ export class BimViewport {
   }
 
   setDisplay(display: (id: string, type: string) => Display, outlineMode: boolean): void {
+    this.snapIndex.reset();
     this.display = display;
     this.hasBuilding = false;
     for (const batch of this.meshBatches.values()) {
@@ -637,7 +687,7 @@ export class BimViewport {
         }
       }
     }
-    this.ground.visible = this.hasBuilding && !this.cut;
+    this.ground.visible = this.hasBuilding && !this.cuts.length;
     for (const [id, objects] of this.entityObjects) {
       const visible = this.isSolid(id);
       for (const object of objects) object.visible = visible;
@@ -681,6 +731,7 @@ export class BimViewport {
   }
 
   async applyRenderPlan(plan: RenderPlan): Promise<void> {
+    this.snapIndex.reset();
     const seq = ++this.applySeq;
 
     this.clearHighlights();
@@ -710,7 +761,7 @@ export class BimViewport {
 
     const instances = plan.instances ?? [];
     if (instances.length > 0) {
-      await Promise.all(instances.map(inst => this.addInstance(inst, seq)));
+      await Promise.all(instances.map((inst) => this.addInstance(inst, seq)));
     }
 
     if (seq !== this.applySeq) return;
@@ -725,6 +776,7 @@ export class BimViewport {
   }
 
   async applyRenderPlanDelta(plan: RenderPlan, affectedEntityIds: string[]): Promise<void> {
+    this.snapIndex.reset();
     const seq = ++this.applySeq;
     this.clearHighlights();
     this.gridLinesGroup.visible = this.showGrid;
@@ -741,7 +793,7 @@ export class BimViewport {
     }
     const instances = plan.instances ?? [];
     if (instances.length > 0) {
-      await Promise.all(instances.map(inst => this.addInstance(inst, seq)));
+      await Promise.all(instances.map((inst) => this.addInstance(inst, seq)));
     }
     if (seq !== this.applySeq) return;
 
@@ -752,7 +804,7 @@ export class BimViewport {
 
   getSceneStats(): { meshes: number; instances: number; lines: number; drawCalls: number } {
     const instanceIds = new Set<string>();
-    this.instancesGroup.traverse(obj => {
+    this.instancesGroup.traverse((obj) => {
       const entityId = obj.userData.entityId;
       if (typeof entityId === 'string' && entityId.length > 0) {
         instanceIds.add(entityId);
@@ -942,18 +994,66 @@ export class BimViewport {
 
   pickEntity(): Promise<string | null> {
     this.cancelActivePick();
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       this.activePick = { kind: 'entity', resolve };
       this.labels.inert = true;
       this.renderer.domElement.style.cursor = 'crosshair';
     });
   }
 
-  pickPoint(zPlane?: number, onHover?: (pt: Point3) => void): Promise<Point3 | null> {
+  measurement: { start: Point3; end: Point3; length: number; complete: boolean } | null = null;
+  private readonly dimension = document.createElement('div');
+  private readonly dimensionText = document.createElement('span');
+
+  measure(start?: Point3, end?: Point3, complete = false) {
+    this.measurement =
+      start && end
+        ? { start, end, complete, length: new THREE.Vector3(...start).distanceTo(new THREE.Vector3(...end)) }
+        : null;
+    this.projectDimension();
+  }
+
+  private projectDimension() {
+    const data = this.measurement;
+    const line = this.dimension;
+    if (!data) {
+      line.hidden = true;
+      return;
+    }
+    const { start, end, complete, length } = data;
+    const a = new THREE.Vector3(...start),
+      b = new THREE.Vector3(...end);
+    line.hidden = this.cuts.some((p) => p.distanceToPoint(a) < -1e-5 || p.distanceToPoint(b) < -1e-5);
+    a.project(this.activeCamera);
+    b.project(this.activeCamera);
+    if (line.hidden || Math.abs(a.z) > 1 || Math.abs(b.z) > 1) {
+      line.hidden = true;
+      return;
+    }
+    const w = this.container.clientWidth / 2,
+      h = this.container.clientHeight / 2;
+    const dx = (b.x - a.x) * w,
+      dy = (a.y - b.y) * h,
+      angle = Math.atan2(dy, dx);
+    line.style.width = Math.hypot(dx, dy) + 'px';
+    line.style.transform =
+      'translate(' + (a.x + 1) * w + 'px,' + (1 - a.y) * h + 'px) rotate(' + angle + 'rad)';
+    line.classList.toggle('complete', complete);
+    this.dimensionText.style.transform = 'translate(-50%,-50%) rotate(' + -angle + 'rad)';
+    this.dimensionText.hidden = length < 0.00001;
+    this.dimensionText.textContent = length.toFixed(3) + ' ' + tx('m');
+  }
+
+  pickPoint(
+    plane?: number | WorkPlane,
+    onHover?: (pt: Point3) => void,
+    draft: Point3[] = [],
+  ): Promise<Point3 | null> {
     this.cancelActivePick();
-    return new Promise(resolve => {
-      this.activePick = { kind: 'point', zPlane, onHover, resolve };
-      if (zPlane !== undefined) this.showPlane(zPlane);
+    return new Promise((resolve) => {
+      const work = typeof plane === 'number' ? { axis: Axis.Z, position: plane } : plane;
+      this.activePick = { kind: 'point', work, draft, onHover, resolve };
+      if (work) this.showPlane(work);
       this.labels.inert = true;
       this.renderer.domElement.style.cursor = 'crosshair';
     });
@@ -977,7 +1077,7 @@ export class BimViewport {
         if (first) rawPts.push(first);
       }
 
-      const vectors = rawPts.map(p => new THREE.Vector3(p[0], p[1], p[2] + 0.004));
+      const vectors = rawPts.map((p) => new THREE.Vector3(p[0], p[1], p[2] + 0.004));
       const geo = new THREE.BufferGeometry().setFromPoints(vectors);
       const color = line.color ?? selectionColor;
       if (line.dashed) {
@@ -1054,13 +1154,14 @@ export class BimViewport {
         wireframe: Boolean(m.wireframe),
         side: THREE.DoubleSide,
       });
-      const mesh=new THREE.Mesh(geo,mat);
-      if(m.overlay)mesh.renderOrder=995;
+      const mesh = new THREE.Mesh(geo, mat);
+      if (m.overlay) mesh.renderOrder = 995;
       this.previewGroup.add(mesh);
     }
   }
 
   clearPreview(): void {
+    this.measure();
     this.disposeGroup(this.previewGroup);
     this.disposeGroup(this.previewLinesGroup);
   }
@@ -1070,6 +1171,7 @@ export class BimViewport {
     this.resizeObserver.disconnect();
     this.cancelActivePick();
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    this.renderer.domElement.removeEventListener('pointerleave', this.hideCursor);
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -1090,6 +1192,9 @@ export class BimViewport {
     this.controls.dispose();
     this.renderer.dispose();
     this.labels.remove();
+    this.dimension.remove();
+    this.cursorDot.remove();
+    this.cursorLabel.remove();
     this.renderer.domElement.remove();
   }
 
@@ -1408,7 +1513,7 @@ export class BimViewport {
 
   private disposeObjectSubtree(root: THREE.Object3D): void {
     const sharedGltf = root.userData.sharedGltf === true;
-    root.traverse(obj => {
+    root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.LineSegments) {
         if (obj instanceof THREE.BatchedMesh) {
           obj.dispose();
@@ -1558,7 +1663,7 @@ export class BimViewport {
       holder.userData.entityId = inst.entityId;
       holder.userData.sharedGltf = true;
 
-      clone.traverse(obj => {
+      clone.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.userData.entityId = inst.entityId;
           if (inst.materialOverrideColor) {
@@ -1639,7 +1744,7 @@ export class BimViewport {
     return promise;
   }
 
-  private showPlane(z: number) {
+  private showPlane({ axis, position }: WorkPlane) {
     const bounds = this.getBounds();
     const extent = bounds ? Math.max(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]) : 0;
     const step = Math.max(1, Math.ceil(extent / 40));
@@ -1663,16 +1768,38 @@ export class BimViewport {
     );
     fill.renderOrder = 989;
     const target = this.controls.target;
-    this.workPlane.position.set(Math.round(target.x / step) * step, Math.round(target.y / step) * step, z);
+    this.workPlane.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      new THREE.Vector3().setComponent(axis, 1),
+    );
+    this.workPlane.position
+      .copy(target)
+      .divideScalar(step)
+      .round()
+      .multiplyScalar(step)
+      .setComponent(axis, position);
     this.workPlane.add(grid, fill);
     this.studio.visible = false;
-    this.cursorLabel.textContent = 'XY · Z ' + z.toFixed(3) + ' m · Grid ' + step + ' m';
+    this.cursorLabel.textContent =
+      ['YZ', 'XZ', 'XY'][axis] +
+      ' · ' +
+      Axis[axis] +
+      ' ' +
+      position.toFixed(3) +
+      ' ' +
+      tx('m') +
+      ' · ' +
+      tx('Grid') +
+      ' ' +
+      step +
+      ' ' +
+      tx('m');
     this.cursorLabel.style.transform = 'translate(0,68px)';
     this.cursorLabel.hidden = false;
   }
 
   private clearPlane() {
-    this.cursorDot.hidden = this.cursorLabel.hidden = true;
+    this.hideCursor();
     this.disposeGroup(this.workPlane);
     this.studio.visible = this.showGrid;
   }
@@ -1693,38 +1820,85 @@ export class BimViewport {
     }
   };
 
-  private computePointPick(clientX: number, clientY: number, zPlane: number | undefined): Point3 | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1,
-    );
+  private surface(ndc: THREE.Vector2) {
     this.raycaster.setFromCamera(ndc, this.activeCamera);
+    const groups = [this.meshesGroup, this.instancesGroup];
+    if (this.spacesGroup.visible) groups.push(this.spacesGroup);
+    return this.raycaster.intersectObjects(groups, true).find((h) => this.canPick(h))?.point;
+  }
 
-    if (zPlane === undefined) {
-      const pickables: THREE.Object3D[] = [this.meshesGroup, this.instancesGroup];
-      if (this.spacesGroup.visible) pickables.push(this.spacesGroup);
-      const hits = this.raycaster.intersectObjects(pickables, true);
-      const hit = hits.find(h => this.canPick(h));
-      if (hit) {
-        return [hit.point.x, hit.point.y, hit.point.z];
+  private computePointPick(e: PointerEvent, pick: Extract<ActivePick, { kind: 'point' }>): Pick | null {
+    const { width, height, left, top } = this.renderer.domElement.getBoundingClientRect();
+    const x = e.clientX - left,
+      y = e.clientY - top;
+    const ndc = new THREE.Vector2((x * 2) / width - 1, 1 - (y * 2) / height);
+    const { work, draft } = pick;
+    const camera = this.activeCamera;
+    const snap = this.snapToObjects && !e.altKey;
+    if (snap && this.edgeBatch) {
+      this.snapIndex.build(camera, width, height, this.edgeBatch, (id) => this.inView(id), this.cuts, work);
+      const nearest = this.snapIndex.nearest(camera, width, height, x, y, draft, work, (p) => {
+        const projected = p.clone().project(camera);
+        const first = this.surface(new THREE.Vector2(projected.x, projected.y));
+        return (
+          !first ||
+          first.distanceTo(this.raycaster.ray.origin) >= p.distanceTo(this.raycaster.ray.origin) - 0.002
+        );
+      });
+      if (nearest) return nearest;
+    }
+    if (!work) {
+      const hit = this.surface(ndc);
+      if (hit) return { point: hit.toArray(), kind: Snap.Face };
+    }
+    this.raycaster.setFromCamera(ndc, camera);
+    const { axis, position } = work ?? { axis: Axis.Z, position: 0 };
+    if (Math.abs(this.raycaster.ray.direction.getComponent(axis)) < 0.001) return null;
+    const plane = new THREE.Plane(new THREE.Vector3().setComponent(axis, 1), -position);
+    const hit = this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    if (!hit) return null;
+    const point = hit.toArray();
+    let kind = Snap.Plane;
+    if (this.snapToGrid && !e.altKey) {
+      for (let i = 0; i < 3; i++) if (i !== axis) point[i] = Math.round(point[i]! * 10) / 10;
+      kind = Snap.Grid;
+    }
+    // A soft ortho constraint, measured in screen pixels from the last draft point.
+    const last = draft.at(-1);
+    if (work && last && snap) {
+      const projected = hit.clone().project(camera);
+      let best = 6;
+      let lock = -1;
+      for (let i = 0; i < 3; i++) {
+        if (i === axis) continue;
+        const aligned = hit.clone().setComponent(i, last[i]!).project(camera);
+        const d = Math.hypot(
+          ((aligned.x - projected.x) * width) / 2,
+          ((aligned.y - projected.y) * height) / 2,
+        );
+        if (d < best) {
+          best = d;
+          lock = i;
+        }
+      }
+      if (lock >= 0) {
+        point[lock] = last[lock]!;
+        kind = Snap.Axis;
       }
     }
-
-    if (Math.abs(this.raycaster.ray.direction.z) < 0.001) return null;
-    const planeZ = zPlane ?? 0;
-    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ);
-    const hitPt = new THREE.Vector3();
-    const intersected = this.raycaster.ray.intersectPlane(plane, hitPt);
-    if (!intersected) return null;
-    if (zPlane !== undefined && this.snapToGrid)
-      return [Math.round(hitPt.x * 10) / 10, Math.round(hitPt.y * 10) / 10, planeZ];
-    return [hitPt.x, hitPt.y, planeZ];
+    if (!point.every(Number.isFinite)) return null;
+    return { point, kind };
   }
 
   private onPointerDown = (e: PointerEvent): void => {
-    this.clickPointer = e.isPrimary && e.button === 0 ? e.pointerId : null;
+    this.clickPointer = !this.panning && e.isPrimary && e.button === 0 ? e.pointerId : null;
     this.pointerDownPos.set(e.clientX, e.clientY);
+  };
+
+  private hideCursor = () => {
+    this.hoverPointer = null;
+    window.clearTimeout(this.refreshHover);
+    this.cursorDot.hidden = this.cursorLabel.hidden = true;
   };
 
   private onPointerMove = (e: PointerEvent): void => {
@@ -1734,28 +1908,35 @@ export class BimViewport {
     )
       this.clickPointer = null;
     if (this.activePick?.kind !== 'point') return;
-    if (e.buttons) {
-      this.cursorDot.hidden = true;
-      return;
-    }
-    const pt = this.computePointPick(e.clientX, e.clientY, this.activePick.zPlane);
-    if (this.activePick.zPlane !== undefined) {
-      const label = this.cursorLabel;
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      this.cursorDot.hidden = !pt;
-      if (pt) {
-        const ndc = new THREE.Vector3(...pt).project(this.activeCamera);
-        this.cursorDot.style.transform =
-          'translate(' + ((ndc.x + 1) * rect.width) / 2 + 'px,' + ((1 - ndc.y) * rect.height) / 2 + 'px)';
-      }
-      label.textContent = pt
-        ? ['X', 'Y', 'Z'].map((axis, i) => axis + ' ' + pt[i]!.toFixed(3)).join('  ·  ') + ' m'
-        : 'Plane out of reach · Orbit or use Top';
-      const x = Math.max(0, Math.min(e.clientX - rect.left + 6, rect.width - label.offsetWidth - 18));
-      const y = Math.max(0, Math.min(e.clientY - rect.top - 58, rect.height - label.offsetHeight - 20));
-      label.style.transform = 'translate(' + x + 'px,' + y + 'px)';
-    }
-    if (pt) this.activePick.onHover?.(pt);
+    if (e.buttons) return this.hideCursor();
+    window.clearTimeout(this.refreshHover);
+    this.hoverPointer = e;
+    const hit = this.computePointPick(e, this.activePick);
+    const label = this.cursorLabel;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.cursorDot.hidden = !hit;
+    label.hidden = false;
+    if (hit) {
+      const pos = new THREE.Vector3(...hit.point).project(this.activeCamera);
+      this.cursorDot.dataset.snap = hit.kind;
+      this.cursorDot.style.transform =
+        'translate(' + ((pos.x + 1) * rect.width) / 2 + 'px,' + ((1 - pos.y) * rect.height) / 2 + 'px)';
+      label.textContent =
+        tx(hit.kind) +
+        '  ·  ' +
+        ['X', 'Y', 'Z']
+          .map((axis, i) => axis + ' ' + hit.point[i]!.toFixed(3).replace('-0.000', '0.000'))
+          .join('  ') +
+        ' ' +
+        tx('m');
+      this.activePick.onHover?.(hit.point);
+    } else label.textContent = tx('Plane out of reach · Orbit or use Top');
+    // Keep coordinates on the inside of the cursor near the right-hand menu.
+    const left = e.clientX - rect.left;
+    const preferred = left > rect.width / 2 ? left - label.offsetWidth - 24 : left + 6;
+    const x = Math.max(0, Math.min(preferred, rect.width - label.offsetWidth - 18));
+    const y = Math.max(0, Math.min(e.clientY - rect.top - 58, rect.height - label.offsetHeight - 20));
+    label.style.transform = 'translate(' + x + 'px,' + y + 'px)';
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -1767,7 +1948,7 @@ export class BimViewport {
 
     if (this.activePick?.kind === 'point') {
       const pending = this.activePick;
-      const point = this.computePointPick(e.clientX, e.clientY, pending.zPlane);
+      const point = this.computePointPick(e, pending)?.point;
       if (!point) return;
       this.activePick = null;
       this.clearPlane();
@@ -1812,7 +1993,7 @@ export class BimViewport {
   };
 
   private canPick(hit: THREE.Intersection): boolean {
-    if (this.cut && this.cut.distanceToPoint(hit.point) < 0) return false;
+    if (this.cuts.some((p) => p.distanceToPoint(hit.point) < -1e-6)) return false;
     const id = this.findEntityIdForIntersection(hit);
     return !!id && this.isSolid(id);
   }
@@ -1867,7 +2048,7 @@ export class BimViewport {
     let found = false;
 
     const inspectGroup = (group: THREE.Group) => {
-      group.traverse(obj => {
+      group.traverse((obj) => {
         if (obj instanceof THREE.Mesh && this.findEntityId(obj) === entityId) {
           found = true;
           combinedBox.expandByObject(obj);

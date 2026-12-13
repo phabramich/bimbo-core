@@ -1,3 +1,4 @@
+import { t as tx } from './i18n';
 import { icon } from './icons';
 import { el } from './tools/helpers';
 
@@ -13,11 +14,11 @@ export interface Action {
 // Build the list on demand so tools registered after startup appear immediately.
 export function commandMenu(actions: (query: string) => Action[]) {
   const dialog = el('dialog', 'command-menu');
-  dialog.setAttribute('aria-label', 'Commands');
+  dialog.setAttribute('aria-label', tx('Commands'));
   const field = el('div', 'command-input');
   const input = el('input');
-  input.placeholder = 'Find a tool, view or object…';
-  input.setAttribute('aria-label', 'Search commands');
+  input.placeholder = tx('Find a tool, view or object…');
+  input.setAttribute('aria-label', tx('Search commands'));
   input.setAttribute('role', 'combobox');
   input.setAttribute('aria-expanded', 'true');
   input.autocomplete = 'off';
@@ -26,7 +27,7 @@ export function commandMenu(actions: (query: string) => Action[]) {
   list.setAttribute('role', 'listbox');
   input.setAttribute('aria-controls', list.id);
   const close = el('button', 'btn', 'Esc');
-  close.setAttribute('aria-label', 'Close commands');
+  close.setAttribute('aria-label', tx('Close commands'));
   close.onclick = () => dialog.close();
   field.append(icon('search'), input, close);
   dialog.append(field, list);
@@ -64,7 +65,7 @@ export function commandMenu(actions: (query: string) => Action[]) {
       list.append(row);
       return row;
     });
-    if (!rows.length) list.append(el('p', 'empty-hint', 'No results. Try a tool or room name.'));
+    if (!rows.length) list.append(el('p', 'empty-hint', tx('No results. Try a tool or room name.')));
     choose(0);
   }
 

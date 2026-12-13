@@ -1,9 +1,17 @@
 // SVG paths are application artwork only. Labels from the model and SDK stay in text nodes.
 const drawings: Record<string, string> = {
-  brand: '<path fill="#2060df" d="M2 5.7 12 .5l10 5.2v12.6l-10 5.2-10-5.2z"/><path fill="#77baff" d="m2 5.7 10 5.2 10-5.2L12 .5z"/><path fill="#1544b4" d="M12 10.9v12.6l10-5.2V5.7z"/><path fill="#fff" d="M5 10.2v6.5l4.3 2.2v-6.5zm10 2.2v2.3l4.2-2.2v-2.3zm0 4.1v2.4l4.2-2.2v-2.4z"/>',
+  windowed: '<path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/>',
+  fullscreen: '<path d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
   visualize: '<rect x="2" y="6" width="20" height="15" rx="3"/><circle cx="12" cy="13.5" r="4.25"/><path d="m7 6 2-3h6l2 3M18.5 9h.4"/>',
+  trash: '<path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7"/>',
+  plugins: '<path d="M4 4h5a3 3 0 1 1 6 0h5v5a3 3 0 1 0 0 6v5h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 1 0-6Z"/>',
+  agent: '<path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/>',
+  section: '<path d="M5 8V5l7-3 7 3v3M5 14v4l7 4 7-4v-4M12 16v6"/><path class="wash" d="M2 12 12 7l10 5-10 5z"/>',
+  flip: '<path d="M3 8h18l-5-5M21 16H3l5 5"/>',
   edit: '<path d="m4 15-1 6 6-1L21 8a2 2 0 0 0 0-3l-2-2a2 2 0 0 0-3 0L4 15Zm10-9 5 5M4 15l5 5"/>',
   select: '<path fill="currentColor" d="m5 3 14 10.5-6.9.9L8.7 21z"/>',
+  pan: '<path d="M7 12V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v8c0 4-2.8 7-6.5 7-2.6 0-4.1-1-5.8-3.1L2.5 13a1.65 1.65 0 0 1 2.4-2.25L7 13z"/>',
   wall: '<path class="wash" d="M3 9 17 2l4 2v11l-14 7-4-2Z"/><path d="m3 9 4 2 14-7M7 11v11m6-14v11"/>',
   opening: '<path class="wash" d="m7 4 9 2v15l-9-2Z"/><path d="M4 20V3h15v17M2 21h5m9 0h6M13 13v1"/>',
   polygon: '<path class="wash" d="m4 8 9-5 8 7-3 10H7Z"/><g fill="white"><rect x="2.5" y="6.5" width="3" height="3" rx=".5"/><rect x="11.5" y="1.5" width="3" height="3" rx=".5"/><rect x="19.5" y="8.5" width="3" height="3" rx=".5"/><rect x="16.5" y="18.5" width="3" height="3" rx=".5"/><rect x="5.5" y="18.5" width="3" height="3" rx=".5"/></g>',
@@ -41,7 +49,6 @@ export function icon(id: string) {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   svg.classList.add('glyph');
-  if (id === 'brand') svg.classList.add('brand-icon');
   svg.innerHTML = Object.hasOwn(drawings, id) ? drawings[id]! : drawings.command!;
   return svg;
 }

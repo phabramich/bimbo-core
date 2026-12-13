@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import { storeyContext, toLocal } from './storey';
 import { domainLabel, domains, words } from '../coordination';
 import type { BimboTool } from '../sdk';
@@ -76,30 +77,30 @@ function dimension(title: string) {
 }
 
 export function createRouteTool(): BimboTool {
-  const system = select('System', 162);
-  const kind = select('Segment kind', 98);
-  const profile = select('Profile', 154);
+  const system = select(tx('System'), 162);
+  const kind = select(tx('Segment kind'), 98);
+  const profile = select(tx('Profile'), 154);
   const name = el('input', 'tool-opt-input');
-  name.title = 'New system name';
-  name.placeholder = 'System name';
+  name.title = tx('New system name');
+  name.placeholder = tx('System name');
   name.setAttribute('aria-label', name.title);
   name.maxLength = 256;
   name.style.width = '122px';
   const profileName = el('input', 'tool-opt-input');
-  profileName.title = 'New profile name · uses a neutral schematic material';
-  profileName.placeholder = 'Profile name';
-  profileName.setAttribute('aria-label', 'New profile name');
+  profileName.title = tx('New profile name · uses a neutral schematic material');
+  profileName.placeholder = tx('Profile name');
+  profileName.setAttribute('aria-label', tx('New profile name'));
   profileName.maxLength = 256;
   profileName.style.width = '144px';
-  const width = dimension('W (mm)');
-  const depth = dimension('H (mm)');
-  depth.input.setAttribute('aria-label', 'Profile height (mm)');
-  const { label, input: height } = dimension('Height (m)');
+  const width = dimension(tx('W (mm)'));
+  const depth = dimension(tx('H (mm)'));
+  depth.input.setAttribute('aria-label', tx('Profile height (mm)'));
+  const { label, input: height } = dimension(tx('Height (m)'));
   height.removeAttribute('min');
-  height.title = 'Next point height above the active storey in metres';
-  height.setAttribute('aria-label', 'Next point height above storey (m)');
-  const finish = el('button', 'btn', 'Finish');
-  finish.title = 'Save route (Enter)';
+  height.title = tx('Next point height above the active storey in metres');
+  height.setAttribute('aria-label', tx('Next point height above storey (m)'));
+  const finish = el('button', 'btn', tx('Finish'));
+  finish.title = tx('Save route (Enter)');
   finish.setAttribute('aria-keyshortcuts', 'Enter');
   // The SDK ignores global shortcuts while an input or select has focus.
   const inputs = [system, name, kind, profile, profileName, width.input, depth.input, height];
@@ -134,7 +135,7 @@ export function createRouteTool(): BimboTool {
     finish.onclick = null;
     removePoint = () => {};
     if (!doc || !storey) {
-      bimbo.showStatus('Create a storey before routing');
+      bimbo.showStatus(tx('Create a storey before routing'));
       return;
     }
     const current = () => {
@@ -142,7 +143,7 @@ export function createRouteTool(): BimboTool {
       if (doc === bimbo.docId() && revision === bimbo.revision() && storey.id === bimbo.getActiveStorey()?.id)
         return true;
       bimbo.setActiveTool('select');
-      bimbo.showStatus('Model or storey changed · Route cancelled · Press R to restart');
+      bimbo.showStatus(tx('Model or storey changed · Route cancelled · Press R to restart'));
       return false;
     };
 
@@ -157,12 +158,12 @@ export function createRouteTool(): BimboTool {
       c.disabled = false;
     });
     const existing = el('optgroup');
-    existing.label = 'Existing systems';
+    existing.label = tx('Existing systems');
     for (const s of systems) {
       existing.append(new Option(s.name + ' · ' + domainLabel(String(s.domain)), s.id));
     }
     const create = el('optgroup');
-    create.label = 'New system';
+    create.label = tx('New system');
     for (const [key, [, text]] of Object.entries(domains)) {
       create.append(new Option('+ ' + text, '$' + key));
     }
@@ -205,17 +206,17 @@ export function createRouteTool(): BimboTool {
         (!name.hidden && !name.value.trim()) ||
         invalidProfile;
       if (!name.hidden && !name.value.trim()) {
-        bimbo.showStatus('Name the new system');
+        bimbo.showStatus(tx('Name the new system'));
         return;
       }
       if (invalidProfile) {
-        bimbo.showStatus('Enter a profile name and positive dimensions in millimetres');
+        bimbo.showStatus(tx('Enter a profile name and positive dimensions in millimetres'));
         return;
       }
       const action =
-        ['Choose a starting point', 'Choose the next point'][points.length] ??
-        points.length + ' points · Enter to finish';
-      bimbo.showStatus(floor.name + ' · ' + action + ' · Connect ends after saving');
+        [tx('Choose a starting point'), tx('Choose the next point')][points.length] ??
+        points.length + tx(' points · Enter to finish');
+      bimbo.showStatus(floor.name + ' · ' + action + tx(' · Connect ends after saving'));
     };
     const nextPoint = async () => {
       if (!current()) return;
@@ -225,10 +226,10 @@ export function createRouteTool(): BimboTool {
       status();
       const z = elevation + height.valueAsNumber;
       if (!Number.isFinite(z)) {
-        bimbo.showStatus('Enter the next point height in metres');
+        bimbo.showStatus(tx('Enter the next point height in metres'));
         return;
       }
-      const point = await bimbo.pickPoint(z, preview);
+      const point = await bimbo.pickPoint(z, preview, points);
       if (id !== pick || !point || !current()) return;
       const last = points.at(-1);
       if (!last || Math.hypot(point[0] - last[0], point[1] - last[1], point[2] - last[2]) > 1e-4) {
@@ -242,7 +243,7 @@ export function createRouteTool(): BimboTool {
         const size = depth.label.hidden
           ? 'Ø' + width.input.value
           : width.input.value + ' × ' + depth.input.value;
-        profileName.value = words(kind.value) + ' ' + size + ' mm';
+        profileName.value = words(kind.value) + ' ' + size + tx(' mm');
       }
       status();
     };
@@ -251,8 +252,8 @@ export function createRouteTool(): BimboTool {
       const rectangle = profile.value === '$rect';
       profileName.hidden = width.label.hidden = !createProfile;
       depth.label.hidden = !rectangle;
-      width.label.replaceChildren(rectangle ? 'W (mm)' : 'Ø (mm)', width.input);
-      width.input.setAttribute('aria-label', rectangle ? 'Profile width (mm)' : 'Profile diameter (mm)');
+      width.label.replaceChildren(rectangle ? tx('W (mm)') : 'Ø (mm)', width.input);
+      width.input.setAttribute('aria-label', rectangle ? tx('Profile width (mm)') : tx('Profile diameter (mm)'));
       customName = false;
       resize();
     };
@@ -260,7 +261,7 @@ export function createRouteTool(): BimboTool {
       const defaults = kinds[kind.value]!;
       width.input.value = String(defaults.width);
       depth.input.value = String(defaults.height ?? defaults.width);
-      const shapes = [new Option('+ Round', '$circle'), new Option('+ Rectangular', '$rect')];
+      const shapes = [new Option(tx('+ Round'), '$circle'), new Option(tx('+ Rectangular'), '$rect')];
       profile.replaceChildren(
         ...matches(kind.value).map(p => new Option(p.name, p.id)),
         ...(defaults.height ? shapes.reverse() : shapes),
@@ -270,12 +271,12 @@ export function createRouteTool(): BimboTool {
     const updateSystem = () => {
       const target = systems.find(s => s.id === system.value);
       const domain = target ? String(target.domain) : system.value.slice(1);
-      const [discipline, text, tint] = domains[domain]!;
+      const [, text, tint] = domains[domain]!;
       color = target ? String(target.color) : tint;
       name.hidden = Boolean(target);
       name.value = target?.name ?? text;
       const preferred =
-        discipline === 'Air'
+        domain.startsWith('hvac')
           ? 'duct'
           : ['power', 'earthing', 'lighting', 'data', 'lowVoltage', 'fireAlarm'].includes(domain)
             ? 'conduit'
@@ -350,12 +351,12 @@ export function createRouteTool(): BimboTool {
       controls.forEach(c => {
         c.disabled = true;
       });
-      bimbo.showStatus('Saving route…');
+      bimbo.showStatus(tx('Saving route…'));
       try {
         await bimbo.commit(intent);
         if (token !== session) return;
         bimbo.setActiveTool('select');
-        bimbo.showStatus('Route saved · Select an open end to connect equipment or add a cap');
+        bimbo.showStatus(tx('Route saved · Select an open end to connect equipment or add a cap'));
       } catch (error) {
         if (!current()) return;
         controls.forEach(c => {
@@ -371,9 +372,9 @@ export function createRouteTool(): BimboTool {
 
   return {
     id: 'route',
-    label: 'Route',
+    label: tx('Route'),
     hotkey: 'R',
-    hint: 'Click points to draw a route · Backspace removes the last point · Enter saves · Esc cancels',
+    hint: tx('Click points to draw a route · Backspace removes the last point · Enter saves · Esc cancels'),
     renderOptions: container =>
       container.append(system, name, kind, profile, width.label, depth.label, profileName, label, finish),
     onActivate: activate,

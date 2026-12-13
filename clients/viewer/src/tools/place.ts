@@ -1,17 +1,18 @@
+import { t as tx } from '../i18n';
 import type { BimboTool } from '../sdk';
 import { el, sdk, previewBoxes, type Point3 } from './helpers';
 import { storeyContext, toLocal, toWorld } from './storey';
 
 export function createPlaceTool(): BimboTool {
   const family = el('select', 'tool-opt-select');
-  family.setAttribute('aria-label', 'Family type');
-  family.title = 'Choose a family type to place';
-  const label = el('label', 'tool-opt-label', 'Height (m)');
+  family.setAttribute('aria-label', tx('Family type'));
+  family.title = tx('Choose a family type to place');
+  const label = el('label', 'tool-opt-label', tx('Height (m)'));
   const height = el('input', 'tool-opt-input');
   height.type = 'number';
   height.step = 'any';
-  height.setAttribute('aria-label', 'Placement height above storey');
-  height.title = 'Height above this storey in metres';
+  height.setAttribute('aria-label', tx('Placement height above storey'));
+  height.title = tx('Height above this storey in metres');
   label.append(height);
   let session = 0;
 
@@ -26,7 +27,7 @@ export function createPlaceTool(): BimboTool {
     family.replaceChildren();
     height.value = '0';
     if (!doc || !storey) {
-      bimbo.showStatus('Create a storey before placing a family');
+      bimbo.showStatus(tx('Create a storey before placing a family'));
       return;
     }
     const current = () => {
@@ -34,7 +35,7 @@ export function createPlaceTool(): BimboTool {
       if (doc === bimbo.docId() && revision === bimbo.revision() && storey.id === bimbo.getActiveStorey()?.id)
         return true;
       bimbo.setActiveTool('select');
-      bimbo.showStatus('Model or storey changed. Press F to restart.');
+      bimbo.showStatus(tx('Model or storey changed. Press F to restart.'));
       return false;
     };
     const { frames, owner, elevation, items, floor } = await storeyContext(storey.id, revision, [
@@ -43,7 +44,7 @@ export function createPlaceTool(): BimboTool {
     if (!current()) return;
     const types = items.filter(t => ['free', 'floor'].includes(String(t.hosting ?? 'free')));
     if (!types.length) {
-      bimbo.showStatus('Add a family type that supports free placement');
+      bimbo.showStatus(tx('Add a family type that supports free placement'));
       return;
     }
     const counts = new Map<string, number>();
@@ -65,10 +66,10 @@ export function createPlaceTool(): BimboTool {
       const offset = height.valueAsNumber;
       const z = elevation + offset;
       if (!Number.isFinite(z)) {
-        bimbo.showStatus('Enter a height in metres');
+        bimbo.showStatus(tx('Enter a height in metres'));
         return;
       }
-      bimbo.showStatus(floor.name + ' · Click to preview · Esc to cancel');
+      bimbo.showStatus(floor.name + tx(' · Click to preview · Esc to cancel'));
       const frame = frames.get(owner.id)!;
       const preview = (p: Point3) => {
         const shape = types.find(t => t.id === family.value)?.shape as
@@ -115,15 +116,15 @@ export function createPlaceTool(): BimboTool {
       family.disabled = height.disabled = true;
       try {
         const accepted = await bimbo.review(
-          'Place ' + type.name + '?',
+          tx('Place ') + type.name + '?',
           floor.name +
             ' · X ' +
             x.toFixed(3) +
             ' · Y ' +
             y.toFixed(3) +
-            ' · Height ' +
+            tx(' · Height ') +
             offset.toFixed(3) +
-            ' m',
+            tx(' m'),
         );
         if (!current()) return;
         if (!accepted) {
@@ -139,11 +140,11 @@ export function createPlaceTool(): BimboTool {
         });
         if (token !== session) return;
         bimbo.setActiveTool('select');
-        bimbo.showStatus('Placed ' + type.name + ' · Ctrl / ⌘ Z to undo');
+        bimbo.showStatus(tx('Placed ') + type.name + tx(' · Ctrl / ⌘ Z to undo'));
       } catch (error) {
         if (token !== session) return;
         bimbo.setActiveTool('select');
-        bimbo.showStatus('Could not place family · ' + String(error));
+        bimbo.showStatus(tx('Could not place family · ') + String(error));
       }
     }
     family.onchange = height.oninput = place;
@@ -156,9 +157,9 @@ export function createPlaceTool(): BimboTool {
 
   return {
     id: 'place',
-    label: 'Place',
+    label: tx('Place'),
     hotkey: 'F',
-    hint: 'Choose a family type and height above this storey. Click to preview, then Apply.',
+    hint: tx('Choose a family type and height above this storey. Click to preview, then Apply.'),
     onActivate: activate,
     onDeactivate: () => {
       ++session;

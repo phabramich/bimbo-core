@@ -38,6 +38,8 @@
 .presentation-project {
   min-width: 0;
   max-width: calc(50vw - 315px);
+  background: url('../brand.svg') left center / 68px 17px no-repeat;
+  padding-left: 82px;
   display: grid;
   line-height: 1.35;
 }
@@ -258,6 +260,14 @@
   .presentation-camera .glyph {
     display: none;
   }
+}
+@media (max-width: 560px), (min-width: 816px) and (max-width: 1020px) {
+  .presentation-project {
+    background-position: left top;
+    background-size: 56px 14px;
+    padding: 16px 0 0;
+  }
+  .presentation-project small { display: none; }
 }
 @media (max-width: 420px) {
   .presentation-camera .btn {

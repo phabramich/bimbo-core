@@ -1,3 +1,4 @@
+import { t as tx } from './i18n';
 import { el } from './tools/helpers';
 import { words } from './coordination';
 
@@ -11,7 +12,7 @@ export function draft(title: string, submitLabel: string) {
   const actions = el('div', 'edit-actions');
   const feedback = el('div', 'edit-message');
   feedback.setAttribute('role', 'status');
-  const cancel = button('Cancel', () => dialog.close());
+  const cancel = button(tx('Cancel'), () => dialog.close());
   const save = el('button', 'btn primary-action', submitLabel);
   save.type = 'submit';
   actions.append(cancel, save);
@@ -68,12 +69,12 @@ export function draft(title: string, submitLabel: string) {
     return note;
   }
   function open(commit: () => Promise<void>, preview?: () => Promise<string>) {
-    const test = button('Check changes', () => void run(false));
+    const test = button(tx('Check changes'), () => void run(false));
     if (preview) actions.prepend(test);
     async function run(apply: boolean) {
       if (save.disabled || !form.reportValidity()) return;
       body.disabled = save.disabled = cancel.disabled = test.disabled = true;
-      feedback.textContent = apply ? 'Saving…' : 'Checking…';
+      feedback.textContent = apply ? tx('Saving…') : tx('Checking…');
       try {
         if (apply) {
           await commit();
@@ -123,7 +124,7 @@ export const functions = [
 // A final, explicit click is required even if a command was started by Enter.
 // Cancel, Escape and Undo discard this proposal without sending a transaction.
 export function review(title: string, detail: string): Promise<boolean> {
-  const d = draft(title, 'Apply');
+  const d = draft(title, tx('Apply'));
   d.dialog.classList.add('review');
   d.note(detail);
   return new Promise(resolve => {

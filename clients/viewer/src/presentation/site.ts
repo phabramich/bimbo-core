@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import type { EntityRecord } from '../api';
 
 export interface Anchor {
@@ -44,7 +45,7 @@ export function valid(a: Anchor) {
 
 // WGS84 radii of curvature at the site. Z is local and OSM footprints are horizontal.
 function frame(a: Anchor) {
-  if (!valid(a)) throw Error('Check latitude, longitude and north angle.');
+  if (!valid(a)) throw Error(tx('Check latitude, longitude and north angle.'));
   const rad = Math.PI / 180,
     lat = a.latitude * rad;
   const den = 1 - 0.00669437999 * Math.sin(lat) ** 2;
@@ -88,7 +89,7 @@ function isPoint(p: Partial<Sample> | undefined): p is Sample {
 export function readMap(data: unknown, anchor: Anchor, origin: Offset): Feature[] {
   const elements = (data as { elements?: Element[] })?.elements;
   if (!Array.isArray(elements) || elements.length > 80000)
-    throw Error('Choose a local OpenStreetMap or Overpass JSON extract.');
+    throw Error(tx('Choose a local OpenStreetMap or Overpass JSON extract.'));
   const project = projection(anchor, origin);
   const nodes = new Map<number, Sample>();
   for (const e of elements) if (e?.type === 'node' && isPoint(e)) nodes.set(e.id, e);
@@ -103,12 +104,12 @@ export function readMap(data: unknown, anchor: Anchor, origin: Offset): Feature[
       const geo = e.geometry ?? e.nodes?.map(id => nodes.get(id));
       if (!Array.isArray(geo) || geo.length < 2 || !geo.every(isPoint)) continue;
       budget -= geo.length;
-      if (budget < 0) throw Error('Map too complex. Choose a smaller area.');
+      if (budget < 0) throw Error(tx('Map too complex. Choose a smaller area.'));
       const points = geo.map(project);
       features.push({ id: e.id, tags, points });
     }
   }
-  if (!features.length) throw Error('No usable streets or footprints in this extract.');
+  if (!features.length) throw Error(tx('No usable streets or footprints in this extract.'));
   return features;
 }
 
@@ -132,12 +133,12 @@ export function buildingHeight(tags: Record<string, string>) {
 }
 
 export async function fetchDistrict(anchor: Anchor, signal: AbortSignal): Promise<unknown> {
-  if (!valid(anchor)) throw Error('Check coordinates.');
+  if (!valid(anchor)) throw Error(tx('Check coordinates.'));
   const { east, north } = frame(anchor);
   const x = 210 / east,
     y = 210 / north;
   const { latitude: lat, longitude: lon } = anchor;
-  if (Math.abs(lat) > 85 || Math.abs(lon) + x > 180) throw Error('Use a local file for this map location.');
+  if (Math.abs(lat) > 85 || Math.abs(lon) + x > 180) throw Error(tx('Use a local file for this map location.'));
   const bbox = [lat - y, lon - x, lat + y, lon + x].map(n => n.toFixed(6)).join(',');
   const ways = ['building', 'highway', 'landuse', 'natural', 'leisure']
     .map(key => 'way["' + key + '"](' + bbox + ');')
@@ -156,6 +157,6 @@ export async function fetchDistrict(anchor: Anchor, signal: AbortSignal): Promis
       'OpenStreetMap service unavailable (' + response.status + '). Try later or open a local OSM JSON file.',
     );
   const data = await response.json();
-  if (data?.remark) throw Error('Incomplete Overpass response. Retry or use a local map.');
+  if (data?.remark) throw Error(tx('Incomplete Overpass response. Retry or use a local map.'));
   return data;
 }

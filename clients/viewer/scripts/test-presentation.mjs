@@ -57,7 +57,7 @@ const browser = await chromium.launch({
   channel: process.env.BIMBO_BROWSER_CHANNEL ?? 'chrome',
   args: ['--enable-unsafe-swiftshader'],
 });
-const page = await browser.newPage({ viewport: { width: 1360, height: 875 }, serviceWorkers: 'block' });
+const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1360, height: 875 }, serviceWorkers: 'block' });
 page.setDefaultTimeout(20000);
 const errors = [];
 const external = [];
@@ -136,6 +136,7 @@ try {
   await page.goto(url.href);
   await page.waitForFunction(() => window.bimbo?.revision() > 0);
   await click('Edit model');
+  await click('Create');
   await click('Wall');
   await page.locator('.plane-cursor').waitFor();
   await page.mouse.click(425, 420);
@@ -144,6 +145,7 @@ try {
   const initial = await state();
   await click('Visualize');
   await rendered();
+  assert.match(await page.locator('.presentation-project').evaluate(el => getComputedStyle(el).backgroundImage), /svg/);
   await page.getByText('Moscow · Example', { exact: true }).waitFor();
   assert.equal(external.length, 0);
   assert.equal(await page.evaluate(() => window.bimbo.canEdit()), false);

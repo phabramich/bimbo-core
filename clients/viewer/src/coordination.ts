@@ -1,24 +1,25 @@
+import { t as tx } from './i18n';
 import type { Coordination, InspectResult, RoomRow, SystemRow } from './api';
 
 export const domains: Record<string, [string, string, string]> = {
-  hvacSupply: ['Air', 'Supply air', '#35C9BF'],
-  hvacReturn: ['Air', 'Return air', '#809DF4'],
-  hvacExhaust: ['Air', 'Exhaust air', '#F79462'],
-  hvacOutside: ['Air', 'Outside air', '#77CE8F'],
-  heating: ['Thermal', 'Heating', '#E16453'],
-  cooling: ['Thermal', 'Cooling', '#54C1ED'],
-  coldWater: ['Plumbing', 'Cold water', '#408DFF'],
-  hotWater: ['Plumbing', 'Hot water', '#FA7769'],
-  sewage: ['Plumbing', 'Sanitary drainage', '#B38962'],
-  stormDrain: ['Plumbing', 'Stormwater', '#60A4AA'],
-  gas: ['Utilities', 'Gas', '#F5BA41'],
-  fireSuppression: ['Fire protection', 'Fire suppression', '#F24851'],
-  fireAlarm: ['Fire protection', 'Fire alarm', '#F5759D'],
-  power: ['Electrical', 'Power', '#FFAB37'],
-  lighting: ['Electrical', 'Lighting', '#F6D85B'],
-  earthing: ['Electrical', 'Earthing', '#79BA62'],
-  data: ['Communications', 'Data', '#AF82EC'],
-  lowVoltage: ['Communications', 'Low voltage', '#D18DCA'],
+  hvacSupply: [tx('Air'), tx('Supply air'), '#35C9BF'],
+  hvacReturn: [tx('Air'), tx('Return air'), '#809DF4'],
+  hvacExhaust: [tx('Air'), tx('Exhaust air'), '#F79462'],
+  hvacOutside: [tx('Air'), tx('Outside air'), '#77CE8F'],
+  heating: [tx('Thermal'), tx('Heating'), '#E16453'],
+  cooling: [tx('Thermal'), tx('Cooling'), '#54C1ED'],
+  coldWater: [tx('Plumbing'), tx('Cold water'), '#408DFF'],
+  hotWater: [tx('Plumbing'), tx('Hot water'), '#FA7769'],
+  sewage: [tx('Plumbing'), tx('Sanitary drainage'), '#B38962'],
+  stormDrain: [tx('Plumbing'), tx('Stormwater'), '#60A4AA'],
+  gas: [tx('Utilities'), tx('Gas'), '#F5BA41'],
+  fireSuppression: [tx('Fire protection'), tx('Fire suppression'), '#F24851'],
+  fireAlarm: [tx('Fire protection'), tx('Fire alarm'), '#F5759D'],
+  power: [tx('Electrical'), tx('Power'), '#FFAB37'],
+  lighting: [tx('Electrical'), tx('Lighting'), '#F6D85B'],
+  earthing: [tx('Electrical'), tx('Earthing'), '#79BA62'],
+  data: [tx('Communications'), tx('Data'), '#AF82EC'],
+  lowVoltage: [tx('Communications'), tx('Low voltage'), '#D18DCA'],
 };
 
 export enum View {
@@ -44,7 +45,7 @@ export enum Display {
 export const emptyReport = (): Coordination => ({ equipment: [], structuralIds: [], rooms: [], systems: [], revision: 0 });
 
 export function words(name: string): string {
-  return name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+  return tx(name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()));
 }
 
 export function domainLabel(key: string): string {
@@ -56,29 +57,29 @@ export function objectFacts({ entity, typeEntity, parent }: InspectResult, name:
   const facts = new Map<string, string>();
   const metres = (label: string, value: unknown) => {
     if (typeof value === 'number' && Number.isFinite(value)) {
-      facts.set(label, value.toLocaleString('en', { maximumFractionDigits: 4 }) + ' m');
+      facts.set(label, value.toLocaleString('en', { maximumFractionDigits: 4 }) + tx(' m'));
     }
   };
-  if (typeEntity) facts.set('Type', typeEntity.name);
-  if (parent?.type === 'Storey') facts.set('Storey', parent.name);
+  if (typeEntity) facts.set(tx('Type'), typeEntity.name);
+  if (parent?.type === 'Storey') facts.set(tx('Storey'), parent.name);
   const curve = entity.curve as { kind?: string; start: number[]; end: number[] } | undefined;
   if (curve?.kind === 'line' && Array.isArray(curve.start) && Array.isArray(curve.end)) {
-    metres('Length', Math.hypot(...curve.end.map((n, i) => n - curve.start[i]!)));
+    metres(tx('Length'), Math.hypot(...curve.end.map((n, i) => n - curve.start[i]!)));
   }
   const span = entity.span as {height?: number; topStoreyId?: string; topOffset?: number} | undefined;
-  if (span?.topStoreyId) facts.set('Top storey', name(span.topStoreyId));
-  metres('Height', span?.height);
-  metres('Top offset', span?.topOffset);
+  if (span?.topStoreyId) facts.set(tx('Top storey'), name(span.topStoreyId));
+  metres(tx('Height'), span?.height);
+  metres(tx('Top offset'), span?.topOffset);
   const placement = entity.placement as {
     width?: number; height?: number; sillHeight?: number; offsetAlongAxis?: number;
     mode?: string; placement?: { position?: number[] };
   } | undefined;
-  metres('Width', placement?.width);
-  metres('Height', placement?.height);
-  metres('Sill height', placement?.sillHeight);
-  metres('Along wall', placement?.offsetAlongAxis);
+  metres(tx('Width'), placement?.width);
+  metres(tx('Height'), placement?.height);
+  metres(tx('Sill height'), placement?.sillHeight);
+  metres(tx('Along wall'), placement?.offsetAlongAxis);
   if (placement?.mode === 'free' && parent?.type === 'Storey') {
-    metres('Above storey', placement.placement?.position?.[2]);
+    metres(tx('Above storey'), placement.placement?.position?.[2]);
   }
   const dimensions = ['height', 'length', 'width', 'thickness', 'elevation', 'baseOffset', 'elevationOffset'];
   const plain = ['kind', 'role', 'function', 'alignment', 'category', 'hosting', 'justify', 'usage'];
@@ -86,7 +87,7 @@ export function objectFacts({ entity, typeEntity, parent }: InspectResult, name:
     if (['id', 'type', 'name', 'parent', 'domain', 'color'].includes(key) ||
         key.endsWith('Id') || val == null || typeof val === 'object') continue;
     if (dimensions.includes(key)) metres(words(key), val);
-    else if (typeof val === 'boolean') facts.set(words(key), val ? 'Yes' : 'No');
+    else if (typeof val === 'boolean') facts.set(words(key), val ? tx('Yes') : tx('No'));
     else if (plain.includes(key)) facts.set(words(key), words(String(val)));
     else facts.set(words(key), String(val));
   }

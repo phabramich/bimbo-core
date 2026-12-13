@@ -39,7 +39,7 @@ try {
     channel: process.env.BIMBO_BROWSER_CHANNEL || 'chrome',
     args: ['--enable-unsafe-swiftshader'],
   });
-  const page = await browser.newPage({ viewport: { width: 1512, height: 940 } });
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1512, height: 940 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   let diff = false;
@@ -64,7 +64,7 @@ try {
   const before = await report();
   // Hold a real response across the next commit. The observer must catch up via
   // WebSocket even if the notification arrives while a refresh is in progress.
-  const observer = await browser.newPage();
+  const observer = await browser.newPage({ locale: 'en-US' });
   observer.setDefaultTimeout(10000);
   observer.on('pageerror', err => errors.push(err.message));
   const observed = n => observer.waitForFunction(n => window.bimbo?.revision() === n, n);
@@ -133,6 +133,7 @@ try {
   const walls = () => page.evaluate(async () => (await window.bimbo.quantities()).entityCounts.Wall);
   const wallCount = await walls();
   await button('Reset view').click();
+  await button('Create').click();
   await button('Wall').click();
   const finish = button('Finish');
   await page.locator('.plane-cursor').waitFor();
@@ -156,7 +157,8 @@ try {
 
   // A plain architectural file has no mechanical profiles. One undo must
   // remove the new catalog dependencies along with the first system.
-  await button('New project').click();
+  await button('Main menu').click();
+  await page.getByRole('menuitem', { name: 'New project' }).click();
   await page.getByLabel('Project name').fill('Network test');
   await button('Create project').click();
   await page.getByRole('dialog').waitFor({state:'hidden'});

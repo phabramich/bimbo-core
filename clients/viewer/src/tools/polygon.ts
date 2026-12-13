@@ -1,3 +1,4 @@
+import { t as tx } from '../i18n';
 import type { BimboTool } from '../sdk';
 import { el, sdk, previewBoxes, type Point3, vertexHistory } from './helpers';
 import { storeyContext, toLocal } from './storey';
@@ -17,25 +18,31 @@ export function createPolygonTool() {
 // Nothing (including the fallback assembly) is written until Finish.
 export function outlineTool(wall: boolean): BimboTool {
   const shape = el('select', 'tool-opt-select');
-  shape.setAttribute('aria-label', 'Draw');
+  shape.setAttribute('aria-label', tx('Draw'));
   for (const [text, value] of Object.entries(Shape)) {
-    if ((value === Shape.Wall) === wall) shape.add(new Option(text, value));
+    if ((value === Shape.Wall) === wall) shape.add(new Option(tx(text), value));
   }
   const assembly = el('select', 'tool-opt-select');
-  assembly.setAttribute('aria-label', wall ? 'Wall type' : 'Slab type');
+  assembly.setAttribute('aria-label', wall ? tx('Wall type') : tx('Slab type'));
   const height = el('input', 'tool-opt-input');
   height.type = 'number';
   height.min = '0.001';
   height.step = 'any';
   height.value = '3';
-  const heightLabel = el('label', 'tool-opt-label', 'Height (m)');
+  const heightLabel = el('label', 'tool-opt-label', tx('Height (m)'));
   heightLabel.append(height);
+  const offset = el('input', 'tool-opt-input');
+  offset.type = 'number';
+  offset.step = 'any';
+  offset.value = '0';
+  const planeLabel = el('label', 'tool-opt-label', tx('Plane offset (m)'));
+  planeLabel.append(offset);
   const close = el('input');
   close.type = 'checkbox';
   const closedLabel = el('label', 'tool-opt-check');
-  closedLabel.append(close, 'Close loop');
-  const finish = el('button', 'btn primary-action', 'Finish');
-  finish.title = 'Save drawing (Enter)';
+  closedLabel.append(close, tx('Close loop'));
+  const finish = el('button', 'btn primary-action', tx('Finish'));
+  finish.title = tx('Save drawing (Enter)');
   finish.setAttribute('aria-keyshortcuts', 'Enter');
   const closed = () => !wall || close.checked;
   let session = 0;
@@ -53,24 +60,30 @@ export function outlineTool(wall: boolean): BimboTool {
       if (token !== session) return false;
       if (doc === b.docId() && rev === b.revision() && storey?.id === b.getActiveStorey()?.id) return true;
       b.setActiveTool('select');
-      b.showStatus('Model changed · Restart drawing on the latest revision');
+      b.showStatus(tx('Model changed · Restart drawing on the latest revision'));
       return false;
     };
     if (!current()) return;
     if (!context && wall) {
-      b.showStatus('Create a storey to draw walls');
+      b.showStatus(tx('Create a storey to draw walls'));
       return;
     }
     if (!context) shape.value = Shape.Mass;
     shape.disabled = !context;
     const usage = wall ? Shape.Wall : Shape.Slab;
     const thickness = wall ? 0.2 : 0.25;
-    const types = context?.items.filter(t => t.usage === usage) ?? [];
+    const types = context?.items.filter((t) => t.usage === usage) ?? [];
     const fallback = 'Default ' + usage + ' ' + thickness * 1000 + ' mm';
-    assembly.replaceChildren(...types.map(t => new Option(t.name, t.id)), new Option('+ ' + fallback, ''));
-    if (types.some(t => t.id === previous)) assembly.value = previous;
+    const fallbackLabel = tx('Default ' + usage) + ' ' + thickness * 1000 + tx(' mm');
+    assembly.replaceChildren(
+      ...types.map((t) => new Option(t.name, t.id)),
+      new Option('+ ' + fallbackLabel, ''),
+    );
+    if (types.some((t) => t.id === previous)) assembly.value = previous;
     assembly.disabled = false;
-    const elev = context?.elevation ?? 0;
+    offset.disabled = false;
+    offset.value = '0';
+    let elev = context?.elevation ?? 0;
     const frame = context?.frames.get(context.owner.id) ?? [];
     const draft = vertexHistory();
     const { points } = draft;
@@ -88,7 +101,7 @@ export function outlineTool(wall: boolean): BimboTool {
       const boxes: Point3[][] = [];
       if (wall && edges.length && Number.isFinite(height.valueAsNumber)) {
         const top = preview.map<Point3>(([x, y, z]) => [x, y, z + height.valueAsNumber]);
-        const layers = types.find(t => t.id === assembly.value)?.layers as
+        const layers = types.find((t) => t.id === assembly.value)?.layers as
           | { thickness: number }[]
           | undefined;
         const half = (layers?.reduce((sum, l) => sum + l.thickness, 0) ?? thickness) / 2;
@@ -102,7 +115,7 @@ export function outlineTool(wall: boolean): BimboTool {
           const nx = (-dy * half) / length,
             ny = (dx * half) / length;
           boxes.push(
-            [elev, elev + height.valueAsNumber].flatMap<Point3>(z => [
+            [elev, elev + height.valueAsNumber].flatMap<Point3>((z) => [
               [a[0] - nx, a[1] - ny, z],
               [b[0] - nx, b[1] - ny, z],
               [b[0] + nx, b[1] + ny, z],
@@ -116,38 +129,47 @@ export function outlineTool(wall: boolean): BimboTool {
       if (wall) previewBoxes(boxes);
       b.setPreviewLines(edges);
       const dist =
-        hover && last ? Math.hypot(hover[0] - last[0], hover[1] - last[1]).toFixed(3) + ' m · ' : '';
+        hover && last ? Math.hypot(hover[0] - last[0], hover[1] - last[1]).toFixed(3) + tx(' m · ') : '';
       b.showStatus(
-        (context?.floor.name ?? 'Site') +
+        (context?.floor.name ?? tx('Site')) +
           ' · ' +
           dist +
           (points.length
             ? points.length +
-              (points.length === 1 ? ' point · ' : ' points · ') +
-              (finish.disabled ? 'Add point' : 'Enter to finish')
-            : 'Choose start'),
+              (points.length === 1 ? tx(' point · ') : tx(' points · ')) +
+              (finish.disabled ? tx('Add point') : tx('Enter to finish'))
+            : tx('Choose start')),
       );
     };
     const nextPoint = async () => {
       sync();
-      const p = await b.pickPoint(elev, sync);
+      offset.disabled = points.length > 0;
+      elev = (context?.elevation ?? 0) + offset.valueAsNumber;
+      if (!Number.isFinite(elev)) {
+        b.cancelPick();
+        b.showStatus(tx('Enter a height in metres'));
+        return;
+      }
+      const p = await b.pickPoint(elev, sync, points);
       if (!p || saving || !current()) return;
       const last = points.at(-1);
       if (!last || Math.hypot(last[0] - p[0], last[1] - p[1]) > 1e-4) draft.push(p);
       void nextPoint();
     };
+    offset.oninput = nextPoint;
     assembly.onchange = shape.onchange = close.onchange = height.oninput = () => sync();
-    historyStep = redo => {
+    historyStep = (redo) => {
       if (!saving && current()) {
         draft.step(redo);
-        sync();
+        if (points.length) offset.value = String(points[0]![2] - (context?.elevation ?? 0));
+        void nextPoint();
       }
       return true;
     };
     finish.onclick = async () => {
       if (finish.disabled || saving || !current()) return;
       const mass = shape.value === Shape.Mass;
-      const outer = points.map(p => (mass ? p : toLocal(p, frame)).slice(0, 2));
+      const outer = points.map((p) => (mass ? p : toLocal(p, frame)).slice(0, 2));
       const geometry = { kind: 'polygon', outer, holes: [] };
       const h = height.valueAsNumber;
       const typeId = assembly.value || '$assembly';
@@ -159,6 +181,7 @@ export function outlineTool(wall: boolean): BimboTool {
             typeId,
             namePrefix: 'Wall',
             points: outer,
+            baseOffset: offset.valueAsNumber,
             closed: closed(),
             height: h,
           }
@@ -169,8 +192,24 @@ export function outlineTool(wall: boolean): BimboTool {
               form: { mode: 'extruded', base: geometry, baseOffset: elev, height: h },
             }
           : shape.value === Shape.Room
-            ? { type: 'createSpace', storeyId, name: 'Room', function: 'living', geometry, height: h }
-            : { type: 'createSlab', storeyId, typeId, name: 'Slab', kind: 'floor', geometry };
+            ? {
+                type: 'createSpace',
+                storeyId,
+                name: 'Room',
+                function: 'living',
+                geometry,
+                height: h,
+                baseOffset: offset.valueAsNumber,
+              }
+            : {
+                type: 'createSlab',
+                storeyId,
+                typeId,
+                name: 'Slab',
+                kind: 'floor',
+                geometry,
+                elevationOffset: offset.valueAsNumber,
+              };
       const createType = !assembly.hidden && !assembly.value;
       const request = createType
         ? {
@@ -202,12 +241,12 @@ export function outlineTool(wall: boolean): BimboTool {
       saving = true;
       b.cancelPick();
       syncControls(true);
-      b.showStatus('Saving…');
+      b.showStatus(tx('Saving…'));
       try {
         await b.commit(request);
         if (session !== token) return;
         b.setActiveTool('select');
-        b.showStatus('Drawing saved · Ctrl / ⌘ Z to undo');
+        b.showStatus(tx('Drawing saved · Ctrl / ⌘ Z to undo'));
       } catch (error) {
         if (!current()) return;
         saving = false;
@@ -225,26 +264,26 @@ export function outlineTool(wall: boolean): BimboTool {
   }
   return {
     id: wall ? 'wall' : 'polygon',
-    label: wall ? 'Wall' : 'Polygon',
+    label: wall ? tx('Wall') : tx('Polygon'),
     hotkey: wall ? 'W' : 'S',
-    hint: wall ? 'Draw a wall chain on this storey' : 'Draw a slab, room or mass',
+    hint: wall ? tx('Draw a wall chain on this storey') : tx('Draw a slab, room or mass'),
     onActivate: activate,
     onDeactivate: () => {
       ++session;
       finish.onclick = null;
       historyStep = () => false;
     },
-    historyStep: redo => historyStep(redo),
-    onKeyDown: e => {
+    historyStep: (redo) => historyStep(redo),
+    onKeyDown: (e) => {
       if (e.key === 'Enter' || e.key === 'Backspace') {
         e.preventDefault();
         if (e.key === 'Backspace') historyStep(false);
         else if (!e.repeat) finish.click();
       }
     },
-    renderOptions: container => {
+    renderOptions: (container) => {
       if (!wall) container.append(shape);
-      container.append(assembly, heightLabel);
+      container.append(assembly, planeLabel, heightLabel);
       if (wall) container.append(closedLabel);
       container.append(finish);
     },

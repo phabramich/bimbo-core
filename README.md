@@ -6,7 +6,7 @@ Minimalist, **agent-first** standalone BIM format and engine (`format: "bimbo"`)
 
 ## Local sample data
 
-This repository ships the engine and viewer without building models. You can start with **New project** in the viewer. The Northlight walkthrough and viewer checks require a local `examples/coordination.intent.json`. The complete CLI integration suite also reads `two-storey-house.intent.json`, `multi-section-building.intent.json` and `legacy-v01.bimbo.json` from `examples/`.
+This repository ships the engine and viewer without building models. Click the **BIMbo** logo in the top left and choose **New project**. Click the project name beside it to switch documents. The Northlight walkthrough and viewer checks require a local `examples/coordination.intent.json`. The complete CLI integration suite also reads `two-storey-house.intent.json`, `multi-section-building.intent.json` and `legacy-v01.bimbo.json` from `examples/`.
 
 To check a source-only checkout, run `cargo test --workspace --exclude bimbo-cli` and `cargo test -p bimbo-cli --bin bimbo`. Run `cargo test --workspace` with the local fixtures present.
 
@@ -16,7 +16,19 @@ To check a source-only checkout, run `cargo test --workspace --exclude bimbo-cli
 
 [![Northlight Studio in the live viewer](docs/journal/coordination/home.jpg)](examples/coordination.md)
 
-The [light workspace](docs/journal/2026-12-12-modeling-workspace.md) opens to the building. Pick an object for its dimensions, open **Browse** for rooms and systems, or press **⌘K** / **Ctrl+K** to find an object or tool. Choose **Edit model** to reveal drawing tools, including extensions registered with `window.bimbo.registerTool` under **More** and in search.
+The [light workspace](docs/journal/2026-12-12-modeling-workspace.md) opens to the building. Pick an object for its dimensions, open **Browse** for rooms and systems, or press **⌘K** / **Ctrl+K** to find an object or tool. In **Edit model**, use **Create** for drawing tools and extensions registered with `window.bimbo.registerTool`. They are also available in search.
+
+### Review a model with an agent
+
+The compact toolbar has **Select** (V), **Pan** (H), **Tape** (T) and **Sections**. Find **Checks** beside **Browse** or in the sidebar. Click an active tool again to hide or reopen its right-hand settings without losing points. Use **Alt** to bypass snapping. Save the camera and cuts together in **View settings**. The **BIMbo** menu contains project overview and refresh, command search, full screen where supported, and the language selector. Switching languages reloads the document. Finish any drawing tool first.
+
+Open **WebMCP** to review recent edits or grant write access to the current project in this tab. The architect can stay in view mode. Edits save immediately. Changing projects or reloading revokes access. A compatible agent can use the native browser tools, or an automation client in the same page can use `window.bimbo.agent`. See [tool contracts, examples, limitations and verification](docs/journal/2026-12-13-review.md).
+
+### Build personal tools
+
+Click the puzzle icon for **My tools**. Try **Room areas**, **Wall height** or **Two-point mass**. Adapt an example, import a JSON tool or grant **Allow tool creation** in WebMCP and ask a compatible agent to build a side menu. Each tool can use tabs, form fields, model picks, JavaScript analysis and intent previews. Use **Save tool** to reuse it in this browser profile on the same origin. Export the definition for another browser.
+
+The agent's model write permission is independent. A plugin action can propose a change. Review the affected objects before applying it. See [the plugin guide, WebMCP API and verification](docs/journal/2026-12-13-plugins.md).
 
 ### Present a model
 
@@ -30,7 +42,7 @@ An offline presentation can include one OSM extract in its own copy of the built
 
 ### Editing a model
 
-Open an existing project in view mode. Use **New project** to create storeys and optionally a first room. **Edit model** enables drawing, property changes and history. **Done editing** returns to viewing. Each applied change is already saved.
+Open an existing project in view mode. Use **New project** to create storeys and optionally a first room. **Edit model** enables drawing, property changes and history. Open **Create** to choose a tool. While drawing, use the arrow next to the active tool to switch. Select a 3D object for actions such as **Move**, **Push/Pull** or **Opening** in the sidebar. **Done editing** returns to viewing. Each applied change is already saved.
 
 | Goal | Action |
 | --- | --- |

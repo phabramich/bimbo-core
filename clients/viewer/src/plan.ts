@@ -1,3 +1,4 @@
+import { t as tx } from './i18n';
 import { el } from './tools/helpers';
 import type { buildShell } from './workspace';
 
@@ -9,13 +10,13 @@ export function planTools(ui: Shell) {
   const panel = el('div', 'sheet-layers surface');
   ui.svgBackdrop.append(panel);
   const layers = [
-    ['Grid', '#grid'],
-    ['Rooms', '#spaces, #space-labels'],
-    ['Dimensions · mm', '#dimensions'],
-    ['Wall layers', '[data-layer="build-up"]'],
-    ['Furniture', '[data-layer="furniture"]'],
-    ['Fixtures', '[data-layer="fixtures"]'],
-    ['Other objects', '[data-layer="objects"]'],
+    [tx('Grid'), '#grid'],
+    [tx('Rooms'), '#spaces, #space-labels'],
+    [tx('Dimensions · mm'), '#dimensions'],
+    [tx('Wall layers'), '[data-layer="build-up"]'],
+    [tx('Furniture'), '[data-layer="furniture"]'],
+    [tx('Fixtures'), '[data-layer="fixtures"]'],
+    [tx('Other objects'), '[data-layer="objects"]'],
   ].map(([label, selector], i) => {
     const row = el('label', 'chip-toggle');
     const input = el('input');
