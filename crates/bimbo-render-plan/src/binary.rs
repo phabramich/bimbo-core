@@ -39,6 +39,10 @@ struct BinaryPlanHeader {
     #[serde(default)]
     doc_id: String,
     revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    affected_entity_ids: Vec<EntityId>,
     bbox: Option<Aabb3>,
     #[serde(default)]
     instances: Vec<InstanceMeshRef>,
@@ -47,6 +51,19 @@ struct BinaryPlanHeader {
     #[serde(default)]
     spaces: Vec<serde_json::Value>,
     meshes: Vec<BinaryMeshHeader>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenderPlanBinaryMetadata {
+    pub doc_id: String,
+    pub base_revision: Option<u64>,
+    pub affected_entity_ids: Vec<EntityId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedRenderPlanBinary {
+    pub plan: RenderPlan,
+    pub metadata: RenderPlanBinaryMetadata,
 }
 
 fn default_true() -> bool {
@@ -62,6 +79,25 @@ pub fn encode_render_plan_binary(plan: &RenderPlan) -> Result<Vec<u8>, RenderErr
 pub fn encode_render_plan_binary_for_doc(
     doc_id: &str,
     plan: &RenderPlan,
+) -> Result<Vec<u8>, RenderError> {
+    encode_render_plan_binary_impl(doc_id, plan, None, &[])
+}
+
+/// Encode an incremental [`RenderPlan`] diff with revision ownership metadata.
+pub fn encode_render_plan_diff_binary_for_doc(
+    doc_id: &str,
+    base_revision: u64,
+    affected_entity_ids: &[EntityId],
+    plan: &RenderPlan,
+) -> Result<Vec<u8>, RenderError> {
+    encode_render_plan_binary_impl(doc_id, plan, Some(base_revision), affected_entity_ids)
+}
+
+fn encode_render_plan_binary_impl(
+    doc_id: &str,
+    plan: &RenderPlan,
+    base_revision: Option<u64>,
+    affected_entity_ids: &[EntityId],
 ) -> Result<Vec<u8>, RenderError> {
     let mut bin: Vec<u8> = Vec::new();
     let mut mesh_headers = Vec::with_capacity(plan.meshes.len());
@@ -121,6 +157,8 @@ pub fn encode_render_plan_binary_for_doc(
     let header = BinaryPlanHeader {
         doc_id: doc_id.to_owned(),
         revision: plan.revision,
+        base_revision,
+        affected_entity_ids: affected_entity_ids.to_vec(),
         bbox: plan.world_aabb,
         instances: plan.instances.clone(),
         grid_lines: plan.lines.clone(),
@@ -148,6 +186,13 @@ pub fn encode_render_plan_binary_for_doc(
 
 /// Decode a `BMBP` v1 binary payload back into a [`RenderPlan`].
 pub fn decode_render_plan_binary(bytes: &[u8]) -> Result<RenderPlan, RenderError> {
+    Ok(decode_render_plan_binary_with_metadata(bytes)?.plan)
+}
+
+/// Decode a `BMBP` v1 binary payload together with optional diff metadata.
+pub fn decode_render_plan_binary_with_metadata(
+    bytes: &[u8],
+) -> Result<DecodedRenderPlanBinary, RenderError> {
     if bytes.len() < HEADER_PREFIX_BYTES {
         return Err(RenderError::ExportFailed(
             "BMBP payload shorter than 12-byte header".into(),
@@ -228,13 +273,19 @@ pub fn decode_render_plan_binary(bytes: &[u8]) -> Result<RenderPlan, RenderError
         });
     }
 
-    Ok(RenderPlan {
+    let metadata = RenderPlanBinaryMetadata {
+        doc_id: header.doc_id,
+        base_revision: header.base_revision,
+        affected_entity_ids: header.affected_entity_ids,
+    };
+    let plan = RenderPlan {
         revision: header.revision,
         meshes,
         instances: header.instances,
         lines: header.grid_lines,
         world_aabb: header.bbox,
-    })
+    };
+    Ok(DecodedRenderPlanBinary { plan, metadata })
 }
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, RenderError> {
@@ -402,5 +453,19 @@ mod tests {
                 assert!((a[k] - b[k]).abs() < 1e-5);
             }
         }
+
+        let decoded_meta = decode_render_plan_binary_with_metadata(&bytes).unwrap();
+        assert_eq!(decoded_meta.metadata.doc_id, "doc:test");
+        assert_eq!(decoded_meta.metadata.base_revision, None);
+        assert!(decoded_meta.metadata.affected_entity_ids.is_empty());
+
+        let affected = vec!["wall:1".to_owned(), "open:1".to_owned()];
+        let diff_bytes =
+            encode_render_plan_diff_binary_for_doc("doc:test", 41, &affected, &plan).unwrap();
+        let decoded_diff = decode_render_plan_binary_with_metadata(&diff_bytes).unwrap();
+        assert_eq!(decoded_diff.plan.revision, plan.revision);
+        assert_eq!(decoded_diff.metadata.base_revision, Some(41));
+        assert_eq!(decoded_diff.metadata.affected_entity_ids, affected);
+        assert_eq!(decoded_diff.plan.meshes.len(), 1);
     }
 }

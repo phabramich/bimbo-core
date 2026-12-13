@@ -2245,6 +2245,258 @@ mod tests {
     }
 
     #[test]
+    fn door_clearance_respects_height_and_hinge() {
+        use serde_json::json;
+        let base = seed_full_model();
+        let check = |x: f64, z: f64, flip: bool| {
+            let intent = serde_json::from_value(json!({"type":"batch","items":[
+                {"intent":{"type":"updateOpening","id":"open:1","flipHand":flip}},
+                {"intent":{"type":"createFamilyType","id":"seat","name":"Chair","category":"furniture","hosting":"free",
+                 "shape":{"kind":"primitives","items":[{"kind":"box","min":[0,0,0],"max":[0.12,0.12,0.4]}]}}},
+                {"intent":{"type":"placeFamilyInstance","id":"chair","name":"Chair","typeId":"seat","storeyId":"storey:1",
+                 "placement":{"mode":"free","placement":{"position":[x,0.9,z],"rotation":[0,0,0,1]}}}}
+            ]})).unwrap();
+            let result =
+                compile_intent(&base, &intent, "swing", &mut SequentialIdGenerator::new()).unwrap();
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "DOOR_SWING_BLOCKED" && d.entity_ids == ["open:1", "chair"])
+        };
+        assert!(check(1.1, 0., false));
+        assert!(!check(1.1, 0., true));
+        assert!(!check(1.1, 2.2, false));
+        assert!(!check(1.84, 0., false));
+    }
+
+    #[test]
+    fn attach_mep_port_snaps_existing_end_in_system_frame_and_rejects_bad_bindings() {
+        use bimbo_schema::{MepNodeKind, ValidationErrorCode};
+        use serde_json::{json, Value};
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+        let base = seed_full_model();
+        let setup = json!({"type":"batch","items":[
+            {"intent":{"type":"updateBuilding","id":"bldg:1","placement":{"position":[100,200,30],"rotationZ":FRAC_PI_4}}},
+            {"intent":{"type":"createSection","buildingId":"bldg:1","id":"wing","name":"Wing",
+                "placement":{"position":[10,20,1],"rotationZ":FRAC_PI_2}}},
+            {"intent":{"type":"createStorey","sectionId":"wing","id":"upper","name":"Mezzanine","elevation":3,"height":3}},
+            {"intent":{"type":"createProfileType","id":"pipe","name":"Pipe","usage":"pipe",
+                "materialId":"mat:1","profile":{"kind":"circle","radius":0.05}}},
+            {"intent":{"type":"createFamilyType","id":"device","name":"Valve","category":"valve","hosting":"free",
+                "shape":{"kind":"primitives","items":[{"kind":"box","min":[0,0,0],"max":[1,1,1]}]},
+                "connectors":[{"id":"in","domain":"coldWater","direction":[1,0,0],"position":[1,0,0],
+                "profile":{"kind":"circle","radius":0.05}}]}},
+            {"as":"$device","intent":{"type":"placeFamilyInstance","id":"valve","typeId":"device","name":"Valve",
+                "storeyId":"upper","placement":{"mode":"free","placement":{"position":[2,3,1],"rotation":[0,0,0,1]}}}},
+            {"intent":{"type":"createMepSystem","id":"system","name":"Main","parentId":"bldg:1","domain":"coldWater","color":"#0077CC"}},
+            {"intent":{"type":"createMepNode","systemId":"system","id":"start","name":"Start","position":[7,5,5]}},
+            {"as":"$end","intent":{"type":"createMepNode","systemId":"system","id":"end","name":"Tail","kind":"freeEnd",
+                "storeyId":"storey:1","position":[7,22,5],"meta":{"mark":"P-10"}}},
+            {"intent":{"type":"createMepSegment","systemId":"system","id":"run","kind":"pipe","typeId":"pipe",
+                "startNodeId":"start","endNodeId":"end"}}
+        ]});
+        let attach = json!({"type":"attachMepPort","nodeId":"end","portRef":{"instanceId":"valve","connectorId":"in"}});
+        let compile = |model: &BimboModel, raw: Value| {
+            let intent = serde_json::from_value(raw).unwrap();
+            compile_intent(model, &intent, "port", &mut SequentialIdGenerator::new())
+        };
+        let mut batch = setup.clone();
+        batch["items"].as_array_mut().unwrap().push(json!({"intent":{
+            "type":"attachMepPort","nodeId":"$end","portRef":{"instanceId":"$device","connectorId":"in"}
+        }}));
+        let attached = apply_compiled(&base, &compile(&base, batch).unwrap());
+        let Entity::MepNode(node) = attached.entities["end"].as_ref() else {
+            panic!("expected node")
+        };
+        assert_eq!(node.kind, MepNodeKind::Port);
+        assert_eq!(node.storey_id.as_deref(), Some("upper"));
+        assert_eq!(node.meta.mark.as_deref(), Some("P-10"));
+        assert_eq!(node.port_ref.as_ref().unwrap().instance_id, "valve");
+        for (actual, expected) in node.position.iter().zip([7.0, 23.0, 5.0]) {
+            assert!((actual - expected).abs() < 1e-8);
+        }
+        let translate = |stretch| {
+            compile(&attached, json!({
+            "type":"moveEntity","entityId":"valve","delta":[1,2,3],"stretchConnected":stretch
+        })).unwrap()
+        };
+        let change = translate(true);
+        assert_eq!(change.updated_ids, ["end", "valve"]);
+        assert!(!change
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "PORT_POSITION_MISMATCH"));
+        let moved = apply_compiled(&attached, &change);
+        let Entity::MepNode(end) = moved.entities["end"].as_ref() else {
+            panic!("expected end")
+        };
+        for (x, y) in end.position.iter().zip([5., 24., 8.]) {
+            assert!((x - y).abs() < 1e-8);
+        }
+        assert_eq!(translate(false).updated_ids, ["valve"]);
+        let before = apply_compiled(&base, &compile(&base, setup).unwrap());
+        let change = compile(&before, attach.clone()).unwrap();
+        assert_eq!(change.updated_ids, ["end"]);
+        assert!(change.created_ids.is_empty() && change.deleted_ids.is_empty());
+        assert!(!change
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "PORT_POSITION_MISMATCH"));
+        assert!(matches!(
+            compile(&attached, attach.clone()),
+            Err(IntentError::InvalidInput { .. })
+        ));
+        let attempt = |prefix: Value| {
+            compile(
+                &before,
+                json!({"type":"batch","items":[
+                    {"intent":prefix},{"intent":attach}
+                ]}),
+            )
+        };
+        for invalid in [
+            json!({"type":"updateMepNode","id":"end","kind":"cap"}),
+            json!({"type":"deleteEntity","id":"run","cascade":false}),
+            json!({"type":"createMepSegment","systemId":"system","kind":"pipe","typeId":"pipe","startNodeId":"start","endNodeId":"end"}),
+            json!({"type":"createMepNode","systemId":"system","name":"Occupied","position":[7,23,5],"portRef":attach["portRef"]}),
+            json!({"type":"batch","items":[
+                {"intent":{"type":"createMepSystem","name":"Other","id":"other","domain":"coldWater","color":"#77AAFF"}},
+                {"intent":{"type":"createMepNode","systemId":"other","name":"Occupied","position":[7,23,5],"portRef":attach["portRef"]}}
+            ]}),
+            json!({"type":"batch","items":[
+                {"intent":{"type":"updateFamilyType","id":"device","hosting":"inline"}},
+                {"intent":{"type":"updateFamilyInstance","id":"valve","placement":{"mode":"inline","segmentId":"run","paramT":0.5}}}
+            ]}),
+        ] {
+            let result = attempt(invalid);
+            assert!(
+                matches!(result, Err(IntentError::InvalidInput { .. })),
+                "{result:?}"
+            );
+        }
+        for (invalid, expected) in [
+            (
+                json!({"type":"updateMepNode","id":"start","position":[7,23,5]}),
+                ValidationErrorCode::DegenerateSegment,
+            ),
+            (
+                json!({"type":"updateMepSystem","id":"system","domain":"hotWater"}),
+                ValidationErrorCode::MepDomainMismatch,
+            ),
+        ] {
+            assert!(
+                matches!(attempt(invalid),Err(IntentError::ValidationFailed(errors)) if errors.iter().any(|e| e.code == expected))
+            );
+        }
+    }
+
+    #[test]
+    fn connect_equipment_reuses_only_coincident_unambiguous_ports_in_one_system() {
+        use bimbo_schema::ModelIndex;
+        use serde_json::json;
+
+        let mut gen = SequentialIdGenerator::new();
+        let base = seed_full_model();
+        let place = |id: &str, x: f64| {
+            json!({
+                "type":"placeFamilyInstance","storeyId":"storey:1","typeId":"device","id":id,"name":id,
+                "placement":{"mode":"free","placement":{"position":[x,2,1],"rotation":[0,0,0,1]}}
+            })
+        };
+        let connect = |system: &str, from: &str, to: &str| {
+            json!({
+                "type":"connectEquipment","systemId":system,"kind":"wire","typeId":"wire",
+                "from":{"instanceId":from,"connectorId":"supply"},
+                "to":{"instanceId":to,"connectorId":"supply"}
+            })
+        };
+        let setup: Intent = serde_json::from_value(json!({"type":"batch","items":[
+            {"intent":{"type":"createProfileType","id":"wire","name":"Wire","usage":"other",
+                       "materialId":"mat:1","profile":{"kind":"circle","radius":0.005}}},
+            {"intent":{"type":"createFamilyType","id":"device","name":"Device","category":"sensor",
+                       "hosting":"free","shape":{"kind":"primitives","items":[{"kind":"box","min":[0,0,0],"max":[0.1,0.1,0.1]}]},
+                       "connectors":[{"id":"supply","position":[0,0,0],"direction":[1,0,0],"domain":"power",
+                        "profile":{"kind":"circle","radius":0.005},"ratedSpecs":{"kind":"electrical",
+                         "voltageV":230,"phases":1,"poles":1,"powerFactor":1,"loadVa":100}}]}},
+            {"as":"$first","intent":place("A",2.0)},{"intent":place("B",3.0)},{"intent":place("C",1.0)},
+            {"intent":{"type":"createMepSystem","id":"main","name":"Main","domain":"power","color":"#FFFF00",
+                       "specs":{"kind":"electrical","voltageV":230,"phases":1,"breakerAmps":1.5}}},
+            {"intent":{"type":"createMepSystem","id":"backup","name":"Backup","domain":"power","color":"#FF8800"}},
+            {"intent":connect("main","$first","B")},
+            {"intent":connect("main","C","A")},
+            {"intent":connect("backup","A","B")}
+        ]})).unwrap();
+        let compiled = compile_intent(&base, &setup, "connect", &mut gen).unwrap();
+        let model = apply_compiled(&base, &compiled);
+        assert!(!compiled.diagnostics.iter().any(|d| matches!(
+            d.code.as_str(),
+            "MEP_DUPLICATE_PORT_BINDING" | "MEP_DISCONNECTED_SUBGRAPH" | "CIRCUIT_BREAKER_OVERLOAD"
+        )));
+        let index = ModelIndex::build(&model);
+        assert_eq!(index.nodes_of_system("main").len(), 3);
+        assert_eq!(index.nodes_of_system("backup").len(), 2);
+        let a = index
+            .nodes_connected_to_instance("A")
+            .iter()
+            .find(|e| e.parent() == Some("main"))
+            .unwrap()
+            .id();
+        assert_eq!(index.incident_segments(a).len(), 2);
+
+        // A parallel run reuses both ports without replacing their entities.
+        let mut path = connect("main", "A", "B");
+        path["waypoints"] = json!([[2.5, 2, 2]]);
+        let route: Intent = serde_json::from_value(path).unwrap();
+        let repeat = compile_intent(&model, &route, "parallel", &mut gen).unwrap();
+        assert_eq!(repeat.created_ids.len(), 3);
+        assert!(repeat.updated_ids.is_empty());
+        let repeated = apply_compiled(&model, &repeat);
+        assert_eq!(ModelIndex::build(&repeated).incident_segments(a).len(), 3);
+
+        // A legacy duplicate is advisory and cannot inflate a 300 VA circuit to 400 VA.
+        let duplicate: Intent = serde_json::from_value(json!({
+            "type":"createMepNode","id":"duplicate","systemId":"main","name":"Extra binding",
+            "kind":"port","position":[2,2,1],"portRef":{"instanceId":"A","connectorId":"supply"}
+        }))
+        .unwrap();
+        let binding = compile_intent(&model, &duplicate, "duplicate", &mut gen).unwrap();
+        let ambiguous = apply_compiled(&model, &binding);
+        let warning = binding
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "MEP_DUPLICATE_PORT_BINDING")
+            .unwrap();
+        assert_eq!(warning.severity, DiagnosticSeverity::Warning);
+        assert!(warning.entity_ids.iter().any(|id| id == a));
+        assert!(warning.entity_ids.iter().any(|id| id == "duplicate"));
+        assert!(!binding
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "CIRCUIT_BREAKER_OVERLOAD"));
+        assert!(
+            matches!(compile_intent(&ambiguous, &route, "ambiguous", &mut gen),
+            Err(IntentError::InvalidInput{ message }) if message.contains("ambiguous"))
+        );
+
+        // Existing topology is never moved to an equipment connector by this operation.
+        let shift: Intent = serde_json::from_value(json!({
+            "type":"updateMepNode","id":a,"position":[2.02,2,1]
+        }))
+        .unwrap();
+        let move_port = compile_intent(&model, &shift, "move", &mut gen).unwrap();
+        let drifted = apply_compiled(&model, &move_port);
+        assert!(move_port
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "PORT_POSITION_MISMATCH"));
+        assert!(
+            matches!(compile_intent(&drifted, &route, "drift", &mut gen),
+            Err(IntentError::InvalidInput{ message }) if message.contains(a))
+        );
+    }
+
+    #[test]
     fn mep_routing_intents_and_diagnostics() {
         use bimbo_schema::{
             ConnectorSpecs, MepDomain, MepNodeKind, MepSegmentKind, MepSystemSpecs, PortRef,

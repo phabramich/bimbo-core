@@ -156,6 +156,21 @@ impl BimEngine {
             .revision_log(doc_id, since_revision, limit)
     }
 
+    /// Reads the current snapshot and complete revision-log tail in one store lock.
+    ///
+    /// This is required for incremental projections: taking the snapshot and log in separate
+    /// engine calls could interleave with another commit and produce an inconsistent diff range.
+    pub fn snapshot_with_revision_log_since(
+        &self,
+        doc_id: &str,
+        since_revision: u64,
+    ) -> Result<(BimboModel, Vec<RevisionRecord>), EngineError> {
+        let mut store = self.lock_store()?;
+        let snapshot = store.get_snapshot(doc_id)?;
+        let records = store.revision_log(doc_id, Some(since_revision), usize::MAX)?;
+        Ok((snapshot, records))
+    }
+
     pub fn summary(&self, doc_id: &str) -> Result<DocumentSummaryView, EngineError> {
         let snapshot = self.get_snapshot(doc_id)?;
         Ok(build_summary_view(doc_id, &snapshot))

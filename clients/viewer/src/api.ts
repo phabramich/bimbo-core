@@ -94,6 +94,13 @@ export interface RenderPlan {
   instances?: InstanceMeshRef[];
   lines: RenderLine[];
   worldAabb: Aabb3 | null;
+  baseRevision?: number;
+  affectedEntityIds?: string[];
+}
+
+export interface RenderPlanDiff extends RenderPlan {
+  baseRevision: number;
+  affectedEntityIds: string[];
 }
 
 export interface RenderPlanOptions {
@@ -104,6 +111,7 @@ export interface RenderPlanOptions {
   phaseId?: string;
   includeRebar?: boolean;
   maxChordErr?: number;
+  sinceRevision?: number;
 }
 
 export type ClashKind = 'mepStructural' | 'mepArchitectural' | 'mepMep';
@@ -117,6 +125,7 @@ export interface ClashReport {
 }
 
 export interface ClashesResponse {
+  revision: number;
   docId: string;
   clearanceM: number;
   total: number;
@@ -218,6 +227,10 @@ export function assetUrl(sha256: string): string {
   return `/api/assets/${encodeURIComponent(sha256)}`;
 }
 
+export function createDocument(name:string): Promise<DocumentSummary> {
+  return fetchJson('/api/v1/docs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+}
+
 export async function listDocs(): Promise<DocumentSummary[]> {
   return fetchJson<DocumentSummary[]>('/api/v1/docs');
 }
@@ -260,6 +273,9 @@ function buildRenderPlanQuery(opts: RenderPlanOptions): string {
   if (opts.maxChordErr !== undefined) {
     params.set('maxChordErr', String(opts.maxChordErr));
   }
+  if (opts.sinceRevision !== undefined) {
+    params.set('sinceRevision', String(opts.sinceRevision));
+  }
   const qs = params.toString();
   return qs ? `?${qs}` : '';
 }
@@ -286,6 +302,8 @@ interface BinaryMeshHeader {
 interface BinaryPlanHeader {
   docId?: string;
   revision: number;
+  baseRevision?: number;
+  affectedEntityIds?: string[];
   bbox: Aabb3 | null;
   instances?: InstanceMeshRef[];
   gridLines?: RenderLine[];
@@ -384,6 +402,8 @@ export function parseRenderPlanBinary(buffer: ArrayBuffer): RenderPlan {
     instances: header.instances ?? [],
     lines: header.gridLines ?? [],
     worldAabb: header.bbox ?? null,
+    baseRevision: header.baseRevision,
+    affectedEntityIds: header.affectedEntityIds,
   };
 }
 
@@ -403,6 +423,32 @@ export async function fetchRenderPlanBinary(
   }
   const buffer = await resp.arrayBuffer();
   return parseRenderPlanBinary(buffer);
+}
+
+export async function fetchRenderPlanDiffBinary(
+  docId: string,
+  sinceRevision: number,
+  opts: RenderPlanOptions,
+): Promise<RenderPlanDiff> {
+  const suffix = buildRenderPlanQuery({ ...opts, sinceRevision });
+  const resp = await fetch(
+    `/api/v1/docs/${encodeURIComponent(docId)}/render-plan-diff.bin${suffix}`,
+  );
+  if (!resp.ok) {
+    throw new HttpStatusError(
+      resp.status,
+      `Binary RenderPlan diff failed (${resp.status} ${resp.statusText})`,
+    );
+  }
+  const buffer = await resp.arrayBuffer();
+  const plan = parseRenderPlanBinary(buffer);
+  if (
+    typeof plan.baseRevision !== 'number' ||
+    !Array.isArray(plan.affectedEntityIds)
+  ) {
+    throw new Error('Invalid BMBP diff: missing baseRevision/affectedEntityIds');
+  }
+  return plan as RenderPlanDiff;
 }
 
 export async function getRenderPlan(
@@ -449,55 +495,39 @@ export async function inspectEntity(
   );
 }
 
-export async function queryAllCompactEntities(
-  docId: string,
-  asOfPhaseId?: string,
-): Promise<CompactEntity[]> {
-  const all: CompactEntity[] = [];
-  let offset = 0;
-  const limit = 1000;
+export class RevisionChanged extends Error {}
 
+async function queryPages<T>(docId: string, filter: Record<string, unknown>): Promise<QueryResult<T>> {
+  const items: T[] = [];
+  let revision: number | undefined;
   while (true) {
-    const body: Record<string, unknown> = {
-      compact: true,
-      offset,
-      limit,
-    };
-    if (asOfPhaseId) {
-      body.asOfPhaseId = asOfPhaseId;
-    }
-    const page = await fetchJson<QueryResult<CompactEntity>>(
-      `/api/v1/docs/${encodeURIComponent(docId)}/query`,
+    const page = await fetchJson<QueryResult<T>>(
+      '/api/v1/docs/' + encodeURIComponent(docId) + '/query',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...filter, offset: items.length, limit: 1000 }),
       },
     );
-    all.push(...page.items);
-    if (all.length >= page.total || page.items.length === 0) {
-      break;
-    }
-    offset += page.items.length;
+    if (revision !== undefined && page.revision !== revision) throw new RevisionChanged();
+    revision = page.revision;
+    items.push(...page.items);
+    if (items.length >= page.total || page.items.length === 0) return { ...page, items };
   }
-
-  return all;
 }
 
-export async function queryPhases(docId: string): Promise<PhaseEntity[]> {
-  const res = await fetchJson<QueryResult<PhaseEntity>>(
-    `/api/v1/docs/${encodeURIComponent(docId)}/query`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        types: ['Phase'],
-        compact: false,
-        limit: 1000,
-      }),
-    },
-  );
-  return [...res.items].sort((a, b) => a.order - b.order);
+export function presentationCatalog(docId: string) {
+  return queryPages<EntityRecord>(docId, { types: ['Site', 'Material'], compact: false });
+}
+
+export function queryAllCompactEntities(docId: string, asOfPhaseId?: string) {
+  return queryPages<CompactEntity>(docId, { compact: true, asOfPhaseId });
+}
+
+export async function queryPhases(docId: string) {
+  const result = await queryPages<PhaseEntity>(docId, { types: ['Phase'], compact: false });
+  result.items.sort((a,b) => a.order - b.order);
+  return result;
 }
 
 export async function getStoreySvg(
@@ -509,9 +539,13 @@ export async function getStoreySvg(
     grid?: boolean;
     spaces?: boolean;
     labels?: boolean;
+    phase?: string;
+    working?: boolean;
   } = {},
 ): Promise<string> {
   const params = new URLSearchParams();
+  if (opts.working) params.set('working','true');
+  if (opts.phase) params.set('phase',opts.phase);
   params.set('width', String(opts.width ?? 1200));
   params.set('height', String(opts.height ?? 800));
   params.set('grid', String(opts.grid ?? true));
@@ -677,4 +711,65 @@ export class BimboWsClient {
       this.connect();
     }, delay);
   }
+}
+
+export interface RoomRow {
+  id: string;
+  name: string;
+  number?: string;
+  storeyId: string;
+  function: string;
+  height: number;
+  areaM2: number;
+  unheated: boolean;
+  zones: { id: string; name: string; kind: string; unitCode?: string; color?: string }[];
+}
+
+export interface SystemRow {
+  id: string;
+  name: string;
+  domain: string;
+  color: string;
+  sourceInstanceId?: string;
+  specs?: Record<string, string | number>;
+  connectedComponents: string[][];
+  segmentIds: string[];
+  equipmentIds: string[];
+  lengthM: number;
+  electricalLoadVa?: number;
+  componentCount: number;
+  openEndIds: string[];
+  runs: { kind: string; typeId: string; name: string; count: number; lengthM: number }[];
+}
+
+export interface EquipmentRow {
+  id: string;
+  name: string;
+  category: string;
+  storeyId?: string;
+  ports: { id: string; domain: string; flow: string; worldPosition?: Point3; occupied: boolean }[];
+}
+
+export interface Coordination {
+  equipment: EquipmentRow[];
+  structuralIds: string[];
+  revision: number;
+  systems: SystemRow[];
+  rooms: RoomRow[];
+}
+
+export interface Diagnostic {
+  severity: string;
+  code: string;
+  entityIds: string[];
+  message: string;
+}
+
+export function getCoordination(docId: string, phaseId?: string): Promise<Coordination> {
+  const suffix = phaseId ? '?' + new URLSearchParams({ phaseId }) : '';
+  return fetchJson(`/api/v1/docs/${encodeURIComponent(docId)}/coordination${suffix}`);
+}
+
+export function getChecks(docId: string): Promise<{ revision: number; diagnostics: Diagnostic[] }> {
+  return fetchJson(`/api/v1/docs/${encodeURIComponent(docId)}/check`);
 }

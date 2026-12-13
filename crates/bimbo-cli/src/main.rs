@@ -275,6 +275,12 @@ enum Commands {
         /// MepSystem entity ID
         system_id: String,
     },
+    /// List rooms, zones, structural IDs and MEP system schedules
+    Coordination {
+        doc_id: String,
+        #[arg(long)]
+        phase: Option<String>,
+    },
     /// Compute quantity takeoff (GFA, space area, massing volume, rebar tonnage, entity counts)
     Quantities {
         /// Document ID
@@ -1139,6 +1145,12 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             let engine = BimEngine::open_sqlite(&db_path)?;
             let trace = engine.trace_mep_system(&doc_id, &system_id)?;
             write_json_stdout!(&trace, pretty)?;
+            Ok(EXIT_OK)
+        }
+        Commands::Coordination { doc_id, phase } => {
+            let snapshot = BimEngine::open_sqlite(&db_path)?.get_snapshot(&doc_id)?;
+            let report = bimbo_engine::coordination_report(&snapshot, phase.as_deref())?;
+            write_json_stdout!(&report, pretty)?;
             Ok(EXIT_OK)
         }
         Commands::Quantities { doc_id, phase } => {

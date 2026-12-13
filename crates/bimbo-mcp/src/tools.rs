@@ -377,6 +377,19 @@ pub fn tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
+            name: "coordination",
+            description: "Read a phase-specific room and zone schedule, structural entity IDs, and MEP systems with equipment, connected components, open ends, profile lengths and electrical loads at one revision.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string", "description": "Target document ID." },
+                    "asOfPhaseId": { "type": "string", "description": "Optional Phase entity ID. Omit for all phases." }
+                },
+                "required": ["docId"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDefinition {
             name: "compute_quantities",
             description: "Compute gross floor area (GFA), space area, massing volume by usage, rebar tonnage (kg), and entity counts, optionally filtered as of a Phase.",
             input_schema: json!({
@@ -544,7 +557,7 @@ struct TraceMepSystemArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ComputeQuantitiesArgs {
+struct PhaseReportArgs {
     doc_id: String,
     #[serde(default)]
     as_of_phase_id: Option<EntityId>,
@@ -780,8 +793,18 @@ pub fn call_tool(backend: &dyn McpBackend, name: &str, arguments: Value) -> Tool
                 Err(err) => ToolCallOutcome::from_backend_err(err),
             }
         }
+        "coordination" => {
+            let parsed: PhaseReportArgs = match parse_args(args) {
+                Ok(v) => v,
+                Err(outcome) => return outcome,
+            };
+            match backend.coordination(&parsed.doc_id, parsed.as_of_phase_id.as_deref()) {
+                Ok(report) => ToolCallOutcome::ok_json(&report),
+                Err(err) => ToolCallOutcome::from_backend_err(err),
+            }
+        }
         "compute_quantities" => {
-            let parsed: ComputeQuantitiesArgs = match parse_args(args) {
+            let parsed: PhaseReportArgs = match parse_args(args) {
                 Ok(v) => v,
                 Err(outcome) => return outcome,
             };

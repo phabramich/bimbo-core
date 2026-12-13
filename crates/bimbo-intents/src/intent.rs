@@ -1566,6 +1566,11 @@ pub enum Intent {
         insulation_thickness: Option<f64>,
     },
     #[serde(rename_all = "camelCase")]
+    AttachMepPort {
+        node_id: EntityId,
+        port_ref: PortRef,
+    },
+    #[serde(rename_all = "camelCase")]
     ConnectEquipment {
         system_id: EntityId,
         from: PortRef,
@@ -2018,6 +2023,7 @@ impl Intent {
             Self::UpdateMepSegment { .. } => "updateMepSegment",
             Self::RouteMepPolyline { .. } => "routeMepPolyline",
             Self::BranchFromSegment { .. } => "branchFromSegment",
+            Self::AttachMepPort { .. } => "attachMepPort",
             Self::ConnectEquipment { .. } => "connectEquipment",
             Self::CreateRiserAcrossStoreys { .. } => "createRiserAcrossStoreys",
             Self::PlaceInlineOnSegment { .. } => "placeInlineOnSegment",

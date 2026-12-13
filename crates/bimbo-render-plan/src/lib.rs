@@ -9,11 +9,13 @@ pub mod svg;
 pub mod types;
 
 pub use binary::{
-    decode_render_plan_binary, encode_render_plan_binary, encode_render_plan_binary_for_doc,
+    decode_render_plan_binary, decode_render_plan_binary_with_metadata, encode_render_plan_binary,
+    encode_render_plan_binary_for_doc, encode_render_plan_diff_binary_for_doc,
+    DecodedRenderPlanBinary, RenderPlanBinaryMetadata,
 };
 pub use glb::export_render_plan_to_glb;
 pub use ifc::export_model_to_ifc43;
-pub use mesh::build_render_plan;
+pub use mesh::{build_render_plan, build_render_plan_partial};
 pub use svg::render_storey_svg;
 pub use types::{
     InstanceMeshRef, RenderError, RenderLine, RenderMesh, RenderPlan, RenderPlanError,
@@ -552,6 +554,10 @@ mod tests {
             "vol={vol}, expected={expected_vol}"
         );
 
+        let step = export_model_to_ifc43(&model, &plan).unwrap();
+        assert_eq!(step.matches("=IFCOPENINGELEMENT(").count(), 2);
+        assert_eq!(step.matches("=IFCRELVOIDSELEMENT(").count(), 2);
+
         // Edge-overlapping shaft triggers general BSP subtraction
         add_entity(
             &mut model,
@@ -577,6 +583,81 @@ mod tests {
             (vol2 - expected_vol2).abs() < 1e-6,
             "bsp vol={vol2}, expected={expected_vol2}"
         );
+    }
+
+    #[test]
+    fn shaft_cutout_follows_slab_elevation_and_phase() {
+        use bimbo_schema::{PhaseEntity, PhaseKind, PhaseSpan};
+        let mut model = base_model();
+        for (id, order) in [("before", 0), ("after", 1)] {
+            add_entity(
+                &mut model,
+                Entity::Phase(PhaseEntity {
+                    id: id.into(),
+                    name: id.into(),
+                    parent: Some("site:main".into()),
+                    meta: Default::default(),
+                    order,
+                    kind: PhaseKind::Stage,
+                }),
+            );
+        }
+        for (id, elevation_offset) in [("lower", 0.0), ("upper", 1.0)] {
+            add_entity(
+                &mut model,
+                Entity::Slab(SlabEntity {
+                    id: id.into(),
+                    name: id.into(),
+                    parent: Some("storey:1".into()),
+                    meta: Default::default(),
+                    type_id: "stype:250".into(),
+                    kind: SlabKind::Floor,
+                    geometry: rect_region(0.0, 0.0, 10.0, 8.0),
+                    elevation_offset,
+                    slope: None,
+                    structural: true,
+                }),
+            );
+        }
+        add_entity(
+            &mut model,
+            Entity::Shaft(ShaftEntity {
+                id: "shaft".into(),
+                name: "Shaft".into(),
+                parent: Some("bldg:1".into()),
+                meta: EntityMeta {
+                    phase: Some(PhaseSpan {
+                        created_phase_id: "after".into(),
+                        demolished_phase_id: None,
+                    }),
+                    ..Default::default()
+                },
+                geometry: rect_region(1.0, 1.0, 3.0, 3.0),
+                base_storey_id: "storey:1".into(),
+                top_storey_id: "storey:1".into(),
+                base_offset: -0.5,
+                top_offset: 0.2,
+            }),
+        );
+        assert_eq!(validate_model(&model), Ok(()));
+        for (phase, lower_area) in [("before", 80.0), ("after", 76.0)] {
+            let plan = build_render_plan(
+                &model,
+                &RenderPlanOptions {
+                    phase_id: Some(phase.into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(plan.meshes.len(), 2);
+            for mesh in &plan.meshes {
+                let area = if mesh.entity_id == "lower" {
+                    lower_area
+                } else {
+                    80.0
+                };
+                assert!((mesh_signed_volume(mesh) - area * 0.25).abs() < 1e-8);
+            }
+        }
     }
 
     #[test]
@@ -1330,6 +1411,18 @@ mod tests {
         assert!(!svg.contains("<script>"));
         assert!(svg.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; 1"));
         assert!(svg.contains("Room &lt;A&amp;B&gt;"));
+        // A single homogeneous layer has no internal interface to draw.
+        let assembly = model.entities.get_mut("wtype:200").unwrap();
+        if let Entity::AssemblyType(t) = std::sync::Arc::make_mut(assembly) {
+            t.layers[0].thickness = 0.1;
+            t.layers.push(t.layers[0].clone());
+        }
+        let detailed =
+            crate::svg::render_working_plan(&model, "storey:1", &SvgOptions::default(), None)
+                .unwrap();
+        assert!(detailed.contains(r#"id="dimensions""#));
+        assert!(detailed.contains(r#"data-layer="build-up""#));
+        assert!(!svg.contains(r#"id="dimensions""#));
         assert!(svg.contains("fill-rule=\"evenodd\""));
         assert!(svg.contains("m²"));
         assert!(svg.contains(r#"id="columns""#));
@@ -1373,7 +1466,7 @@ mod tests {
                         SolidPrim::Sphere {
                             center: [0.5, 1.0, 4.5],
                             radius: 0.3,
-                            material_id: Some("mat:steel".into()),
+                            material_id: Some("mat:glass".into()),
                         },
                     ],
                 },
@@ -1575,9 +1668,23 @@ mod tests {
         let box_mesh = plan
             .meshes
             .iter()
-            .find(|m| m.entity_id == "fi:box")
+            .find(|m| m.entity_id == "fi:box" && m.material_id.as_deref() == Some("mat:steel"))
             .expect("fi:box mesh");
         assert_mesh_integrity(box_mesh);
+        let glass = plan
+            .meshes
+            .iter()
+            .find(|m| m.entity_id == "fi:box" && m.material_id.as_deref() == Some("mat:glass"))
+            .expect("separate glass");
+        assert_mesh_integrity(glass);
+        assert!(glass.opacity < box_mesh.opacity);
+        assert_eq!(
+            plan.meshes
+                .iter()
+                .filter(|m| m.entity_id == "fi:box")
+                .count(),
+            2
+        );
         assert!(mesh_signed_volume(box_mesh) > 6.0);
         assert_eq!(box_mesh.entity_type, EntityType::FamilyInstance);
 
@@ -1618,16 +1725,27 @@ mod tests {
         assert!((door_inst.transform[12] - 2.45).abs() < 1e-6);
         assert!((door_inst.transform[0] - 1.0).abs() < 1e-6);
 
+        let detailed =
+            crate::svg::render_working_plan(&model, "storey:1", &SvgOptions::default(), None)
+                .unwrap();
+        assert!(detailed.contains(r#"data-layer="furniture""#));
         // SVG includes family-instances layer & mark labels
         let svg = render_storey_svg(&model, "storey:1", &SvgOptions::default()).unwrap();
         assert!(svg.contains(r#"id="family-instances""#));
         assert!(svg.contains("EQ-1"));
         assert!(svg.contains("CH-1"));
         assert!(svg.contains("SN-1"));
+        assert!(svg.contains(r#"stroke-dasharray="3,2""#));
+        let door_type = model.entities.get_mut("ot:door").unwrap();
+        if let Entity::OpeningType(t) = std::sync::Arc::make_mut(door_type) {
+            t.operation = OpeningOperation::Sliding;
+        }
+        let svg = render_storey_svg(&model, "storey:1", &SvgOptions::default()).unwrap();
+        assert_eq!(svg.matches("sliding-leaf").count(), 2);
+        assert!(!svg.contains(r#"stroke-dasharray="3,2""#));
     }
 
-    #[test]
-    fn mep_bishop_sweep_insulation_inline_and_svg() {
+    fn mep_model() -> BimboModel {
         use bimbo_schema::{
             MepDomain, MepNodeEntity, MepNodeKind, MepSegmentEntity, MepSegmentKind,
             MepSystemEntity,
@@ -1780,6 +1898,12 @@ mod tests {
             })),
         );
 
+        model
+    }
+
+    #[test]
+    fn mep_bishop_sweep_insulation_inline_and_svg() {
+        let model = mep_model();
         assert_eq!(validate_model(&model), Ok(()));
         let plan = build_render_plan(&model, &RenderPlanOptions::default());
 
@@ -1828,6 +1952,181 @@ mod tests {
         assert!(svg.contains(r#"data-entity-id="n:2""#));
         assert!(svg.contains(r##"stroke="#1E88E5""##));
         assert!(svg.contains("V-01"));
+        assert!(svg.contains(r#"data-entity-id="seg:curved" data-system-id="sys:cw""#));
+        assert!(svg.contains(r#"data-entity-id="n:1" data-system-id="sys:cw""#));
+        assert!(svg.contains(r#"data-entity-id="fi:valve""#));
+        assert!(svg.find(r#"id="family-instances""#).unwrap() < svg.find(r#"id="mep""#).unwrap());
+    }
+
+    fn assert_floor(model: &BimboModel, sid: &str, present: &[&str], absent: &[&str]) {
+        assert_eq!(validate_model(model), Ok(()));
+        let opts = RenderPlanOptions {
+            storey_ids: Some(vec![sid.into()]),
+            ..Default::default()
+        };
+        let plan = build_render_plan(model, &opts);
+        let svg = render_storey_svg(model, sid, &SvgOptions::default()).unwrap();
+        for &id in present.iter().chain(absent) {
+            let expected = present.contains(&id);
+            assert_eq!(
+                plan.meshes.iter().any(|m| m.entity_id == id),
+                expected,
+                "mesh {id} on {sid}"
+            );
+            assert_eq!(
+                svg.contains(&format!(r#"data-entity-id="{id}""#)),
+                expected,
+                "SVG {id} on {sid}"
+            );
+        }
+    }
+
+    #[test]
+    fn mep_floor_views_respect_frames_tags_and_risers() {
+        let mut model = mep_model();
+        add_entity(
+            &mut model,
+            Entity::Building(BuildingEntity {
+                id: "south".into(),
+                name: "South".into(),
+                parent: Some("site:main".into()),
+                meta: EntityMeta::default(),
+                placement: Placement2::default(),
+                kind: BuildingKind::Other,
+            }),
+        );
+        for wing in ["a", "b"] {
+            add_entity(
+                &mut model,
+                Entity::Section(SectionEntity {
+                    id: wing.into(),
+                    name: wing.into(),
+                    parent: Some("bldg:1".into()),
+                    meta: EntityMeta::default(),
+                    placement: Placement2 {
+                        position: [10.0, 20.0, 7.0],
+                        rotation_z: FRAC_PI_2,
+                    },
+                    section_code: None,
+                }),
+            );
+        }
+        for (id, parent, elevation) in [
+            ("south1", "south", 0.0),
+            ("south2", "south", 10.0),
+            ("a1", "a", 0.0),
+            ("a2", "a", 3.0),
+            ("a3", "a", 6.0),
+            ("b2", "b", 3.0),
+        ] {
+            add_entity(
+                &mut model,
+                Entity::Storey(StoreyEntity {
+                    id: id.into(),
+                    name: id.into(),
+                    parent: Some(parent.into()),
+                    meta: EntityMeta::default(),
+                    elevation,
+                    height: 3.0,
+                    kind: StoreyKind::Typical,
+                }),
+            );
+        }
+
+        let all = [
+            "n:1",
+            "n:2",
+            "n:3",
+            "seg:straight",
+            "seg:curved",
+            "fi:valve",
+        ];
+        assert_floor(&model, "south1", &[], &all);
+
+        // A pipe lying exactly at the datum belongs to the upper of two floors.
+        if let Entity::MepSystem(sys) = Arc::make_mut(model.entities.get_mut("sys:cw").unwrap()) {
+            sys.parent = Some("a".into());
+            sys.name = "Cold <Water> & supply".into();
+        }
+        model.entities.remove("seg:curved");
+        model.entities.remove("n:3");
+        for id in ["n:1", "n:2"] {
+            if let Entity::MepNode(n) = Arc::make_mut(model.entities.get_mut(id).unwrap()) {
+                n.storey_id = None;
+                n.position[2] = 3.0;
+            }
+        }
+        let pipe = ["n:1", "n:2", "seg:straight", "fi:valve"];
+        assert_floor(&model, "a1", &[], &pipe);
+        assert_floor(&model, "a2", &pipe, &[]);
+        assert_floor(&model, "b2", &[], &pipe);
+        assert_floor(&model, "south2", &[], &pipe);
+
+        // A site riser passes through an intermediate storey in wing A.
+        if let Entity::MepSystem(sys) = Arc::make_mut(model.entities.get_mut("sys:cw").unwrap()) {
+            sys.parent = Some("site:main".into());
+        }
+        for (id, sid, z) in [("n:1", "a1", 8.5), ("n:2", "a3", 14.5)] {
+            if let Entity::MepNode(n) = Arc::make_mut(model.entities.get_mut(id).unwrap()) {
+                n.storey_id = Some(sid.into());
+                n.position = [9.0, 21.0, z];
+            }
+        }
+        assert_floor(&model, "a2", &["seg:straight", "fi:valve"], &["n:1", "n:2"]);
+        assert_floor(&model, "b2", &[], &pipe);
+        assert_floor(&model, "south2", &[], &pipe);
+        let svg = render_storey_svg(&model, "a2", &SvgOptions::default()).unwrap();
+        assert!(svg.contains("Vertical run · Cold &lt;Water&gt; &amp; supply"));
+        assert!(!svg.contains("<Water>"));
+    }
+
+    #[test]
+    fn filtered_segments_and_inline_devices_follow_network_and_endpoint_phases() {
+        use bimbo_schema::{PhaseEntity, PhaseKind, PhaseSpan};
+        let mut model = mep_model();
+        for (id, order) in [("ph:before", 0), ("ph:after", 1)] {
+            add_entity(
+                &mut model,
+                Entity::Phase(PhaseEntity {
+                    id: id.into(),
+                    name: id.into(),
+                    parent: Some("site:main".into()),
+                    meta: EntityMeta::default(),
+                    order,
+                    kind: PhaseKind::Stage,
+                }),
+            );
+        }
+        let later = Some(PhaseSpan {
+            created_phase_id: "ph:after".into(),
+            demolished_phase_id: None,
+        });
+        if let Entity::MepNode(n) = Arc::make_mut(model.entities.get_mut("n:1").unwrap()) {
+            n.meta.phase = later.clone();
+        }
+        let early = RenderPlanOptions {
+            phase_id: Some("ph:before".into()),
+            ..Default::default()
+        };
+        let plan = build_render_plan(&model, &early);
+        assert!(plan.meshes.iter().any(|m| m.entity_id == "seg:curved"));
+        assert!(!plan
+            .meshes
+            .iter()
+            .any(|m| matches!(m.entity_id.as_str(), "n:1" | "seg:straight" | "fi:valve")));
+        if let Entity::MepSystem(sys) = Arc::make_mut(model.entities.get_mut("sys:cw").unwrap()) {
+            sys.meta.phase = later;
+        }
+        assert_eq!(validate_model(&model), Ok(()));
+        assert!(build_render_plan(&model, &early).meshes.is_empty());
+        let late = RenderPlanOptions {
+            phase_id: Some("ph:after".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            build_render_plan(&model, &late),
+            build_render_plan(&model, &Default::default())
+        );
     }
 
     #[test]
@@ -2086,5 +2385,44 @@ mod tests {
         assert!(svg.contains(r#"id="site""#));
         assert!(svg.contains(r#"id="coverings""#));
         assert!(svg.contains(r#"id="masses""#));
+    }
+
+    #[test]
+    fn partial_render_plan_filters_output_but_resolves_dependencies() {
+        let mut model = base_model();
+        for (id, x0) in [("wall:1", 0.0), ("wall:2", 10.0)] {
+            add_entity(
+                &mut model,
+                Entity::Wall(WallEntity {
+                    id: id.into(),
+                    name: format!("Wall {id}"),
+                    parent: Some("storey:1".into()),
+                    meta: EntityMeta::default(),
+                    type_id: "wtype:200".into(),
+                    curve: Curve2::line([x0, 0.0], [x0 + 4.0, 0.0]),
+                    base_offset: 0.0,
+                    span: VerticalSpan::Fixed { height: 3.0 },
+                    alignment: WallAlignment::Center,
+                    structural: false,
+                    room_bounding: true,
+                    join_policy: JoinPolicy::Auto,
+                    slant_rad: 0.0,
+                }),
+            );
+        }
+        assert_eq!(validate_model(&model), Ok(()));
+
+        let opts = RenderPlanOptions::default();
+        let full = build_render_plan(&model, &opts);
+        assert_eq!(full.meshes.len(), 2);
+
+        let ids = std::collections::BTreeSet::from(["wall:1".to_owned()]);
+        let partial = build_render_plan_partial(&model, &opts, &ids);
+        assert_eq!(partial.revision, model.revision);
+        assert_eq!(partial.meshes.len(), 1);
+        assert_eq!(partial.meshes[0].entity_id, "wall:1");
+        assert_eq!(partial.meshes[0].positions.len(), 24);
+        assert!(partial.instances.is_empty());
+        assert!(partial.lines.is_empty());
     }
 }

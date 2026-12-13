@@ -4430,6 +4430,65 @@ fn execute_intent(
             Ok(Some(tee_id))
         }
 
+        Intent::AttachMepPort { node_id, port_ref } => {
+            let id = resolve_ref(node_id, &ctx.ref_map)?;
+            let Entity::MepNode(node) = get_entity_typed(&ctx.working, &id, EntityType::MepNode)?
+            else {
+                return Err(IntentError::EntityNotFound { id });
+            };
+            let index = ModelIndex::build(&ctx.working);
+            let incident = match index.incident_segments(&id) {
+                [segment] if node.port_ref.is_none() && node.kind != MepNodeKind::Cap => segment,
+                _ => {
+                    return Err(IntentError::InvalidInput {
+                        message: format!(
+                        "node '{id}' must be an uncapped, unbound end with one incident segment"
+                    ),
+                    })
+                }
+            };
+            let system_id = node
+                .parent
+                .as_deref()
+                .ok_or_else(|| IntentError::InvalidInput {
+                    message: format!("node '{id}' has no parent system"),
+                })?;
+            let frame = index.mep_system_frame(system_id);
+            let target = EquipmentPort::resolve(ctx, &index, system_id, &frame, port_ref)?;
+            let instance_id = &target.port.instance_id;
+            // Attaching a loose end never takes over a connector, even in a different system.
+            if let Some(bound) = index.nodes_connected_to_instance(instance_id).iter().find(|e| {
+                matches!(e, Entity::MepNode(other) if other.port_ref.as_ref() == Some(&target.port))
+            }) {
+                return Err(IntentError::InvalidInput {
+                    message: format!(
+                        "connector '{instance_id}:{}' is occupied by node '{}'",
+                        target.port.connector_id, bound.id()
+                    ),
+                });
+            }
+            if let Some(Entity::FamilyInstance(instance)) = index.get(instance_id) {
+                if matches!(&instance.placement, HostPlacement::Inline { segment_id, .. } if segment_id == incident.id())
+                {
+                    return Err(IntentError::InvalidInput {
+                        message: format!(
+                            "cannot attach '{id}' to equipment hosted inline on its own segment"
+                        ),
+                    });
+                }
+            }
+            // validate_model checks the resulting segment geometry and port domain.
+            let mut updated = node.clone();
+            updated.position = target.position;
+            updated.storey_id = target.storey_id;
+            updated.kind = MepNodeKind::Port;
+            updated.port_ref = Some(target.port);
+            ctx.working
+                .entities
+                .insert(id, Arc::new(Entity::MepNode(updated)));
+            Ok(None)
+        }
+
         Intent::ConnectEquipment {
             system_id,
             from,
@@ -4444,58 +4503,19 @@ fn execute_intent(
             get_entity_typed(&ctx.working, &sys_id, EntityType::MepSystem)?;
             let tid = resolve_ref(type_id, &ctx.ref_map)?;
             get_entity_typed(&ctx.working, &tid, EntityType::ProfileType)?;
-            let from_inst = resolve_ref(&from.instance_id, &ctx.ref_map)?;
-            get_entity_typed(&ctx.working, &from_inst, EntityType::FamilyInstance)?;
-            let to_inst = resolve_ref(&to.instance_id, &ctx.ref_map)?;
-            get_entity_typed(&ctx.working, &to_inst, EntityType::FamilyInstance)?;
-
-            let (from_local, from_storey, to_local, to_storey) = {
+            let (start, end) = {
                 let index = ModelIndex::build(&ctx.working);
-                let sys_frame = index.mep_system_frame(&sys_id);
-                let (w_from, _) = index
-                    .world_connector_of_instance(&from_inst, &from.connector_id)
-                    .ok_or_else(|| IntentError::InvalidInput {
-                        message: format!(
-                            "connector '{}' on instance '{from_inst}' not found",
-                            from.connector_id
-                        ),
-                    })?;
-                let (w_to, _) = index
-                    .world_connector_of_instance(&to_inst, &to.connector_id)
-                    .ok_or_else(|| IntentError::InvalidInput {
-                        message: format!(
-                            "connector '{}' on instance '{to_inst}' not found",
-                            to.connector_id
-                        ),
-                    })?;
+                let frame = index.mep_system_frame(&sys_id);
                 (
-                    world_to_frame3(w_from, &sys_frame),
-                    index.storey_of(&from_inst).map(str::to_owned),
-                    world_to_frame3(w_to, &sys_frame),
-                    index.storey_of(&to_inst).map(str::to_owned),
+                    EquipmentPort::resolve(ctx, &index, &sys_id, &frame, from)?,
+                    EquipmentPort::resolve(ctx, &index, &sys_id, &frame, to)?,
                 )
             };
+            let same_port = start.port == end.port;
+            let from_storey = start.storey_id.clone();
+            let from_node_id = start.ensure_node(ctx, &sys_id)?;
 
-            let from_node_id = allocate_id(&None, "mnode", &ctx.working, ctx.id_gen)?;
-            ctx.working.entities.insert(
-                from_node_id.clone(),
-                Arc::new(Entity::MepNode(MepNodeEntity {
-                    id: from_node_id.clone(),
-                    name: format!("{}:{}", from_inst, from.connector_id),
-                    parent: Some(sys_id.clone()),
-                    meta: EntityMeta::default(),
-                    position: from_local,
-                    kind: MepNodeKind::Port,
-                    storey_id: from_storey.clone(),
-                    port_ref: Some(PortRef {
-                        instance_id: from_inst,
-                        connector_id: from.connector_id.clone(),
-                    }),
-                    fitting_instance_id: None,
-                })),
-            );
-
-            let mut chain = vec![from_node_id];
+            let mut chain = vec![from_node_id.clone()];
             for (idx, wp) in waypoints.iter().enumerate() {
                 let nid = allocate_id(&None, "mnode", &ctx.working, ctx.id_gen)?;
                 ctx.working.entities.insert(
@@ -4515,24 +4535,12 @@ fn execute_intent(
                 chain.push(nid);
             }
 
-            let to_node_id = allocate_id(&None, "mnode", &ctx.working, ctx.id_gen)?;
-            ctx.working.entities.insert(
-                to_node_id.clone(),
-                Arc::new(Entity::MepNode(MepNodeEntity {
-                    id: to_node_id.clone(),
-                    name: format!("{}:{}", to_inst, to.connector_id),
-                    parent: Some(sys_id.clone()),
-                    meta: EntityMeta::default(),
-                    position: to_local,
-                    kind: MepNodeKind::Port,
-                    storey_id: to_storey,
-                    port_ref: Some(PortRef {
-                        instance_id: to_inst,
-                        connector_id: to.connector_id.clone(),
-                    }),
-                    fitting_instance_id: None,
-                })),
-            );
+            // A route returning to its origin through waypoints closes the same graph.
+            let to_node_id = if same_port {
+                from_node_id
+            } else {
+                end.ensure_node(ctx, &sys_id)?
+            };
             chain.push(to_node_id);
 
             let mut last_seg_id = None;
@@ -5865,7 +5873,13 @@ fn execute_intent(
                 }
             };
 
-            ctx.working.entities.insert(resolved_id, Arc::new(updated));
+            let follow_ports = *stretch_connected && matches!(updated, Entity::FamilyInstance(_));
+            ctx.working
+                .entities
+                .insert(resolved_id.clone(), Arc::new(updated));
+            if follow_ports {
+                move_bound_nodes(&mut ctx.working, &resolved_id)?;
+            }
             for sib in connected_walls {
                 ctx.working
                     .entities
@@ -6529,6 +6543,134 @@ fn detect_rooms_on_storey(model: &BimboModel, storey_id: &str) -> Vec<Polygon2> 
 }
 
 // ---------- MEP Graph Helpers ----------
+
+/// A connector in the target system frame. Resolve both ends before allocating
+/// IDs, so uncertainty in an existing binding never rewires the graph.
+struct EquipmentPort {
+    port: PortRef,
+    position: Point3,
+    storey_id: Option<EntityId>,
+    node_id: Option<EntityId>,
+}
+
+impl EquipmentPort {
+    fn resolve(
+        ctx: &CompileCtx<'_>,
+        index: &ModelIndex<'_>,
+        system_id: &str,
+        frame: &Placement2,
+        input: &PortRef,
+    ) -> Result<Self, IntentError> {
+        let port = PortRef {
+            instance_id: resolve_ref(&input.instance_id, &ctx.ref_map)?,
+            connector_id: input.connector_id.clone(),
+        };
+        let PortRef {
+            instance_id,
+            connector_id,
+        } = &port;
+        get_entity_typed(&ctx.working, instance_id, EntityType::FamilyInstance)?;
+        let (world, _) = index
+            .world_connector_of_instance(instance_id, connector_id)
+            .ok_or_else(|| IntentError::InvalidInput {
+                message: format!(
+                    "connector '{connector_id}' on instance '{instance_id}' not found"
+                ),
+            })?;
+        let position = world_to_frame3(world, frame);
+        let mut matches = index
+            .nodes_connected_to_instance(instance_id)
+            .iter()
+            .filter_map(|entity| match entity {
+                Entity::MepNode(node)
+                    if node.parent.as_deref() == Some(system_id)
+                        && node.port_ref.as_ref() == Some(&port) =>
+                {
+                    Some(node)
+                }
+                _ => None,
+            });
+        let bound = matches.next();
+        if let Some(node) = bound {
+            if let Some(other) = matches.next() {
+                return Err(IntentError::InvalidInput {
+                    message: format!(
+                        "ambiguous connector '{instance_id}:{connector_id}' in '{system_id}'. \
+                         Resolve duplicate bindings on '{}' and '{}' first",
+                        node.id, other.id
+                    ),
+                });
+            }
+            let drift = dist3(position, node.position);
+            if !drift.is_finite() || drift > EPS {
+                return Err(IntentError::InvalidInput {
+                    message: format!(
+                        "node '{}' and connector '{instance_id}:{connector_id}' are {drift:.6} m apart. \
+                         Align the node or unlink the port first",
+                        node.id
+                    ),
+                });
+            }
+        }
+        Ok(Self {
+            storey_id: index.storey_of(instance_id).map(str::to_owned),
+            port,
+            position,
+            node_id: bound.map(|node| node.id.clone()),
+        })
+    }
+
+    fn ensure_node(
+        self,
+        ctx: &mut CompileCtx<'_>,
+        system_id: &str,
+    ) -> Result<EntityId, IntentError> {
+        if let Some(id) = self.node_id {
+            return Ok(id);
+        }
+        let id = allocate_id(&None, "mnode", &ctx.working, ctx.id_gen)?;
+        let node = MepNodeEntity {
+            id: id.clone(),
+            name: format!("{}:{}", self.port.instance_id, self.port.connector_id),
+            parent: Some(system_id.to_owned()),
+            meta: EntityMeta::default(),
+            position: self.position,
+            kind: MepNodeKind::Port,
+            storey_id: self.storey_id,
+            port_ref: Some(self.port),
+            fitting_instance_id: None,
+        };
+        ctx.working
+            .entities
+            .insert(id.clone(), Arc::new(Entity::MepNode(node)));
+        Ok(id)
+    }
+}
+
+// An instance and its systems can be in independently rotated frames.
+// Use the actual connector after the move. Keep all existing topology and IDs.
+fn move_bound_nodes(model: &mut BimboModel, id: &str) -> Result<(), IntentError> {
+    let index = ModelIndex::build(model);
+    let mut updates = Vec::new();
+    for entity in index.nodes_connected_to_instance(id) {
+        let Entity::MepNode(node) = entity else {
+            continue;
+        };
+        let (Some(port), Some(parent)) = (&node.port_ref, &node.parent) else {
+            continue;
+        };
+        let (world, _) = index
+            .world_connector_of_instance(id, &port.connector_id)
+            .ok_or_else(|| IntentError::InvalidInput {
+                message: format!("Cannot locate connector '{}' on '{id}'", port.connector_id),
+            })?;
+        let mut moved = node.clone();
+        moved.position = world_to_frame3(world, &index.mep_system_frame(parent));
+        updates.push((moved.id.clone(), Arc::new(Entity::MepNode(moved))));
+    }
+    model.entities.extend(updates);
+    Ok(())
+}
 
 fn resolve_port_ref(
     working: &BimboModel,

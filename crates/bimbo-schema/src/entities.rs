@@ -201,13 +201,12 @@ impl SolidPrim {
                     base[1] + dir[1] * height,
                     base[2] + dir[2] * height,
                 ];
-                let r = *radius;
-                Aabb3::from_points([
-                    [base[0] - r, base[1] - r, base[2] - r],
-                    [base[0] + r, base[1] + r, base[2] + r],
-                    [top[0] - r, top[1] - r, top[2] - r],
-                    [top[0] + r, top[1] + r, top[2] + r],
-                ])
+                // The end disks only extend perpendicular to the cylinder axis.
+                let r = dir.map(|n| radius * (1.0 - n * n).max(0.0).sqrt());
+                Some(Aabb3 {
+                    min: std::array::from_fn(|i| base[i].min(top[i]) - r[i]),
+                    max: std::array::from_fn(|i| base[i].max(top[i]) + r[i]),
+                })
             }
             Self::Sphere { center, radius, .. } => {
                 let r = *radius;
@@ -1735,5 +1734,31 @@ impl Entity {
             Self::Member(_) | Self::Footing(_) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod cylinder_bounds {
+    #![allow(clippy::expect_used)]
+    use super::*;
+    #[test]
+    fn projects_end_disks_instead_of_padding_the_axis() {
+        let cylinder = |axis| {
+            SolidPrim::Cylinder {
+                base: [0., 0., 1.],
+                axis,
+                height: 5.,
+                radius: 1.,
+                material_id: None,
+            }
+            .local_aabb()
+        };
+        let vertical = cylinder([0., 0., -2.]).expect("cylinder bounds");
+        assert_eq!(vertical.min, [-1., -1., -4.]);
+        assert_eq!(vertical.max, [1., 1., 1.]);
+        let tilted = cylinder([3., 0., 4.]).expect("cylinder bounds");
+        assert!((tilted.max[0] - 3.8).abs() < 1e-10);
+        assert!((tilted.min[2] - 0.4).abs() < 1e-10);
+        assert_eq!(tilted.min[1], -1.);
     }
 }

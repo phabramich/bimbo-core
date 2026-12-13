@@ -543,6 +543,13 @@ pub fn export_model_to_ifc43(
         if !is_physical_export_entity(ent) {
             continue;
         }
+        // An IfcOpeningElement has exactly one host and cannot also be
+        // contained in a storey. Emit these after the host IDs are known.
+        if matches!(ent, Entity::Shaft(_))
+            || matches!(ent,Entity::Opening(op) if op.kind==OpeningKind::Void)
+        {
+            continue;
+        }
         let shape_id = meshes_by_entity
             .get(eid.as_str())
             .and_then(|ms| build_tessellation_shape(&mut w, body_subcontext_id, ms));
@@ -565,6 +572,58 @@ pub fn export_model_to_ifc43(
             .push(elem_step);
     }
 
+    let mut cuts = Vec::new();
+    for entity in index.entities_of_type(EntityType::Opening) {
+        if let Entity::Opening(op) = entity {
+            if let Some(host) = op
+                .parent
+                .as_deref()
+                .filter(|_| op.kind == OpeningKind::Void)
+            {
+                cuts.push((op.id.as_str(), host));
+            }
+        }
+    }
+    let tolerance = crate::RenderPlanOptions::default().max_chord_err;
+    for entity in index.entities_of_type(EntityType::Slab) {
+        let Entity::Slab(slab) = entity else { continue };
+        let cutters = index.shaft_cutters_with_ids(slab, None, tolerance);
+        if cutters.is_empty() {
+            continue;
+        }
+        let base = slab.geometry.to_polygon(tolerance);
+        for (shaft, footprint) in cutters {
+            let remaining: f64 = crate::poly2d::subtract_polygons(&base, &[footprint])
+                .triangles
+                .iter()
+                .map(|t| bimbo_schema::ring_signed_area(t).abs())
+                .sum();
+            if bimbo_schema::polygon_area(&base) - remaining > bimbo_schema::EPS {
+                cuts.push((shaft, slab.id.as_str()));
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (id, host) in cuts {
+        let (Some(entity), Some(host_step)) = (index.get(id), bimbo_to_step.get(host)) else {
+            continue;
+        };
+        let key = format!("void:{id}:{host}");
+        // A shaft crossing several floors produces one opening per floor.
+        let guid = if seen.insert(id) {
+            entity_ifc_guid(entity)
+        } else {
+            encode_ifc_guid_from_key(&key)
+        };
+        let name = escape_step_string(entity.name());
+        let tag = escape_step_string(id);
+        let kind = escape_step_string(&format!("{:?}", entity.entity_type()));
+        let cut=w.emit(&format!("IFCOPENINGELEMENT('{guid}',#{owner_id},{name},$,{kind},#{world_placement_id},$,{tag},.OPENING.)"));
+        let relation = encode_ifc_guid_from_key(&format!("rel:{key}"));
+        w.emit(&format!(
+            "IFCRELVOIDSELEMENT('{relation}',#{owner_id},$,$,#{host_step},#{cut})"
+        ));
+    }
     for (container_step, elem_steps) in containment {
         if elem_steps.is_empty() {
             continue;

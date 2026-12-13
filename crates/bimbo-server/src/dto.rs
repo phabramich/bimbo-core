@@ -153,6 +153,20 @@ pub struct RenderPlanQuery {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RenderPlanDiffQuery {
+    pub since_revision: Option<u64>,
+    #[serde(alias = "storeyId")]
+    pub storey_ids: Option<String>,
+    pub spaces: Option<bool>,
+    pub openings: Option<bool>,
+    pub grid: Option<bool>,
+    pub phase_id: Option<EntityId>,
+    pub include_rebar: Option<bool>,
+    pub max_chord_err: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExportQuery {
     #[serde(alias = "phase", alias = "asOfPhaseId")]
     pub phase_id: Option<EntityId>,
@@ -175,6 +189,8 @@ pub struct QuantitiesQuery {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct SvgQuery {
+    pub working: Option<bool>,
+    pub phase: Option<EntityId>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub margin: Option<f64>,
@@ -191,6 +207,7 @@ pub struct ClashesQuery {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClashesResponse {
+    pub revision: u64,
     pub doc_id: String,
     pub clearance_m: f64,
     pub total: usize,

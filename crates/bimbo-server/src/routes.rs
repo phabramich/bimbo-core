@@ -6,21 +6,22 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bimbo_engine::{
-    dependent_entity_ids, BimEngine, ChangeSet, CommitMetadata, CommitResult, DocumentSummary,
-    DocumentSummaryView, EngineError, EntityQuery, InspectOptions, InspectResult, MepSystemTrace,
-    QuantityReport, QueryResult, RevisionRecord,
+    coordination_report, dependent_entity_ids, BimEngine, ChangeSet, CommitMetadata, CommitResult,
+    CoordinationReport, DocumentSummary, DocumentSummaryView, EngineError, EntityQuery,
+    InspectOptions, InspectResult, MepSystemTrace, QuantityReport, QueryResult, RevisionRecord,
 };
 use bimbo_intents::{
     check_model, compile_intent, intent_json_schema, CompiledIntent, IntentError, UuidIdGenerator,
 };
 use bimbo_render_plan::{
-    build_render_plan, encode_render_plan_binary_for_doc, export_model_to_ifc43,
-    export_render_plan_to_glb, render_storey_svg, RenderError, RenderPlan, RenderPlanOptions,
-    SvgOptions,
+    build_render_plan, build_render_plan_partial, encode_render_plan_binary_for_doc,
+    encode_render_plan_diff_binary_for_doc, export_model_to_ifc43, export_render_plan_to_glb,
+    render_storey_svg, RenderError, RenderPlan, RenderPlanOptions, SvgOptions,
 };
 use bimbo_schema::{
-    entity_json_schema, model_json_schema, patch_transaction_json_schema, BimboModel, EntityId,
-    PatchOp, BIMBO_FORMAT, BIMBO_VERSION,
+    apply_patch, collect_touched_ids as collect_patch_touched_set, entity_json_schema,
+    model_json_schema, patch_transaction_json_schema, BimboModel, EntityId, PatchOp, BIMBO_FORMAT,
+    BIMBO_VERSION,
 };
 
 use crate::dto::{
@@ -28,8 +29,8 @@ use crate::dto::{
     CommitIntentRequest, CommitIntentResponse, CommitPatchRequest, CompiledIntentSummary,
     CreateDocRequest, EntityQueryUrlParams, ExportQuery, HealthResponse, ImportDocRequest,
     ImportQuery, InspectQuery, LogQuery, MissingAssetsResponse, PlanIntentRequest,
-    PutAssetResponse, QuantitiesQuery, RenderPlanQuery, SchemaBundleResponse, SvgQuery,
-    UndoRedoRequest,
+    PutAssetResponse, QuantitiesQuery, RenderPlanDiffQuery, RenderPlanQuery, SchemaBundleResponse,
+    SvgQuery, UndoRedoRequest,
 };
 use crate::ServerState;
 
@@ -236,9 +237,7 @@ fn compute_invalidated_ids(
     if let Ok(post) = engine.get_snapshot(doc_id) {
         deps.extend(dependent_entity_ids(&post, &touched));
     }
-    for tid in &touched {
-        deps.remove(tid);
-    }
+    deps.extend(touched);
     deps.into_iter().collect()
 }
 
@@ -484,6 +483,119 @@ fn build_render_plan_options(query: RenderPlanQuery) -> RenderPlanOptions {
     }
 }
 
+const MAX_RENDER_DIFF_REVISIONS: u64 = 256;
+
+fn render_diff_resync_error(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "RENDER_DIFF_RESYNC_REQUIRED", message)
+}
+
+fn revision_tail_is_continuous(
+    since_revision: u64,
+    current_revision: u64,
+    records: &[bimbo_engine::RevisionRecord],
+) -> bool {
+    if since_revision > current_revision {
+        return false;
+    }
+    let expected_len = usize::try_from(current_revision - since_revision).unwrap_or(usize::MAX);
+    if records.len() != expected_len {
+        return false;
+    }
+    records.iter().enumerate().all(|(idx, rec)| {
+        rec.revision == since_revision.saturating_add(u64::try_from(idx).unwrap_or(0) + 1)
+    })
+}
+
+fn expand_render_diff_affected_ids(
+    current_snapshot: &BimboModel,
+    records: &[bimbo_engine::RevisionRecord],
+) -> Result<BTreeSet<EntityId>, ApiError> {
+    let mut affected = BTreeSet::new();
+    let mut cursor = current_snapshot.clone();
+
+    // Walk backwards through the exact applied transitions. Expanding dependencies in both the
+    // post-state and reconstructed pre-state is required for deletion cases: for example, only
+    // the pre-state still knows that a deleted Opening was hosted by a Wall that now needs a rebuild.
+    for record in records.iter().rev() {
+        let touched = collect_patch_touched_set(&record.forward_patch.ops);
+        affected.extend(touched.iter().cloned());
+        affected.extend(dependent_entity_ids(&cursor, &touched));
+
+        let mut inverse = record.inverse_patch.clone();
+        inverse.base_revision = cursor.revision;
+        cursor = apply_patch(&cursor, &inverse).map_err(|err| {
+            render_diff_resync_error(format!(
+                "failed to reconstruct revision {} pre-state: {err}",
+                record.revision
+            ))
+        })?;
+        affected.extend(dependent_entity_ids(&cursor, &touched));
+    }
+
+    Ok(affected)
+}
+
+fn render_plan_options_from_diff_query(query: &RenderPlanDiffQuery) -> RenderPlanOptions {
+    build_render_plan_options(RenderPlanQuery {
+        storey_ids: query.storey_ids.clone(),
+        spaces: query.spaces,
+        openings: query.openings,
+        grid: query.grid,
+        phase_id: query.phase_id.clone(),
+        include_rebar: query.include_rebar,
+        max_chord_err: query.max_chord_err,
+    })
+}
+
+pub async fn get_render_plan_diff_binary(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<RenderPlanDiffQuery>,
+) -> Result<Response, ApiError> {
+    let since_revision = query.since_revision.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "sinceRevision query parameter is required",
+        )
+    })?;
+
+    let (snapshot, records) = state
+        .engine
+        .snapshot_with_revision_log_since(&doc_id, since_revision)?;
+
+    if snapshot.revision.saturating_sub(since_revision) > MAX_RENDER_DIFF_REVISIONS {
+        return Err(render_diff_resync_error(format!(
+            "render diff range {} exceeds maximum {} revisions",
+            snapshot.revision.saturating_sub(since_revision),
+            MAX_RENDER_DIFF_REVISIONS
+        )));
+    }
+    if !revision_tail_is_continuous(since_revision, snapshot.revision, &records) {
+        return Err(render_diff_resync_error(format!(
+            "revision history is not continuous for {since_revision}..={} in document '{doc_id}'",
+            snapshot.revision
+        )));
+    }
+
+    let affected = expand_render_diff_affected_ids(&snapshot, &records)?;
+    let affected_ids: Vec<EntityId> = affected.iter().cloned().collect();
+    let opts = render_plan_options_from_diff_query(&query);
+    let mut plan = build_render_plan_partial(&snapshot, &opts, &affected);
+    // A diff bbox covers only replacement geometry, not the full model. Keep it explicit rather
+    // than letting clients accidentally treat it as full-model bounds.
+    plan.world_aabb = None;
+
+    let bytes =
+        encode_render_plan_diff_binary_for_doc(&doc_id, since_revision, &affected_ids, &plan)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
+}
+
 pub async fn get_render_plan(
     State(state): State<ServerState>,
     Path(doc_id): Path<String>,
@@ -527,7 +639,16 @@ pub async fn get_storey_svg(
         show_spaces: query.spaces.unwrap_or(defaults.show_spaces),
         show_labels: query.labels.unwrap_or(defaults.show_labels),
     };
-    let svg = render_storey_svg(&snapshot, &storey_id, &opts)?;
+    let svg = if query.working.unwrap_or(false) {
+        bimbo_render_plan::svg::render_working_plan(
+            &snapshot,
+            &storey_id,
+            &opts,
+            query.phase.as_deref(),
+        )?
+    } else {
+        render_storey_svg(&snapshot, &storey_id, &opts)?
+    };
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8")],
@@ -612,9 +733,11 @@ pub async fn get_clashes(
     Query(query): Query<ClashesQuery>,
 ) -> Result<Json<ClashesResponse>, ApiError> {
     let clearance_m = query.clearance.unwrap_or(0.0).max(0.0);
-    let clashes = state.engine.detect_clashes(&doc_id, clearance_m)?;
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    let clashes = bimbo_engine::detect_clashes(&snapshot, clearance_m);
     let total = clashes.len();
     Ok(Json(ClashesResponse {
+        revision: snapshot.revision,
         doc_id,
         clearance_m,
         total,
@@ -628,6 +751,18 @@ pub async fn trace_mep_system(
 ) -> Result<Json<MepSystemTrace>, ApiError> {
     let trace = state.engine.trace_mep_system(&doc_id, &system_id)?;
     Ok(Json(trace))
+}
+
+pub async fn get_coordination(
+    State(state): State<ServerState>,
+    Path(doc_id): Path<String>,
+    Query(query): Query<QuantitiesQuery>,
+) -> Result<Json<CoordinationReport>, ApiError> {
+    let snapshot = state.engine.get_snapshot(&doc_id)?;
+    Ok(Json(coordination_report(
+        &snapshot,
+        query.phase_id.as_deref(),
+    )?))
 }
 
 pub async fn get_quantities(

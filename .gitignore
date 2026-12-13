@@ -11,3 +11,16 @@
 .env.*
 clients/*/node_modules
 clients/*/dist
+
+# Local projects, test models and deliverables
+/examples/*
+!/examples/coordination.md
+/docs/epochs/13-lisboa.md
+*.bim.json
+*.bimbo.json
+*.intent.json
+*.ifc
+*.ifczip
+*.glb
+*.gltf
+!/examples/coordination.intent.json

@@ -775,6 +775,23 @@ async fn live_server_ws_and_mcp_http_flow() {
         assert_eq!(cs1_json["changeSet"]["revision"], 1);
         assert_eq!(cs1_json["changeSet"]["kind"], "commit");
 
+        send_mcp_request(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+                "params": { "name": "coordination", "arguments": { "docId": "live-doc" } }
+            }),
+        );
+        let schedules = read_mcp_response(&mut reader, &mut stdout_lines);
+        assert_eq!(schedules["result"]["isError"], false);
+        let report: Value =
+            serde_json::from_str(schedules["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(
+            report,
+            json!({ "revision": 1, "rooms": [], "systems": [], "structuralIds": [], "equipment": [] })
+        );
+
         // 5. undo via MCP -> verify WS receives changeSet rev 2 in real time
         send_mcp_request(
             &mut stdin,
@@ -814,7 +831,7 @@ async fn live_server_ws_and_mcp_http_flow() {
         );
         let status = child.wait().expect("wait for bimbo mcp");
         assert!(status.success(), "bimbo mcp exited with {status}");
-        assert_eq!(stdout_lines.len(), 4);
+        assert_eq!(stdout_lines.len(), 5);
     })
     .await;
 
@@ -873,14 +890,14 @@ fn direct_sqlite_mcp_mode_end_to_end() {
         &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
     );
 
-    // 2. tools/list -> 17 tools
+    // 2. tools/list -> 18 tools
     send_mcp_request(
         &mut stdin,
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     );
     let list = read_mcp_response(&mut reader, &mut stdout_lines);
     assert_eq!(list["id"], 2);
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
 
     // 3. doc_create
     send_mcp_request(

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bimbo_schema::{
     Aabb3, BimboModel, ComponentCategory, ConnectorSpecs, Curve2, Curve3, Entity, EntityId,
-    FootingGeometry, HostPlacement, MepDomain, MepNodeKind, MepSegmentKind, MepSystemSpecs,
-    ModelIndex, OpeningPlacement, Placement2, Placement3, Point2, Point3, Polygon2, Profile2,
-    SectionJustify, WallEntity,
+    FootingGeometry, HostPlacement, MepDomain, MepNodeEntity, MepNodeKind, MepSegmentEntity,
+    MepSegmentKind, MepSystemEntity, MepSystemSpecs, ModelIndex, OpeningPlacement, Placement2,
+    Placement3, Point2, Point3, Polygon2, PortRef, Profile2, SectionJustify, WallEntity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,119 +57,149 @@ pub fn trace_mep_system(
         )));
     };
 
-    let nodes = index.nodes_of_system(system_id);
-    let segments = index.segments_of_system(system_id);
+    Ok(SystemGraph::build(&index, sys, |_| true).trace)
+}
 
-    let mut node_ids: Vec<EntityId> = nodes.iter().map(|n| n.id().to_owned()).collect();
-    node_ids.sort();
+/// Index only this system's live subgraph. The stand-alone trace and the
+/// coordination schedule share the same lengths, connectivity and load.
+pub(crate) struct SystemGraph<'a> {
+    pub trace: MepSystemTrace,
+    pub nodes: Vec<&'a MepNodeEntity>,
+    pub segments: Vec<(&'a MepSegmentEntity, f64)>,
+    pub open_end_ids: Vec<EntityId>,
+}
 
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for nid in &node_ids {
-        adj.insert(nid.as_str(), Vec::new());
-    }
-
-    let mut total_length_m = 0.0;
-    for seg_ent in &segments {
-        let Entity::MepSegment(seg) = seg_ent else {
-            continue;
-        };
-        if let Some(curve) = index.mep_segment_curve3(seg.id.as_str()) {
-            total_length_m += curve_3_length(&curve);
-        }
-        if adj.contains_key(seg.start_node_id.as_str())
-            && adj.contains_key(seg.end_node_id.as_str())
-        {
-            if let Some(a_list) = adj.get_mut(seg.start_node_id.as_str()) {
-                a_list.push(seg.end_node_id.as_str());
+impl<'a> SystemGraph<'a> {
+    pub fn build(
+        index: &ModelIndex<'a>,
+        system: &MepSystemEntity,
+        visible: impl Fn(&Entity) -> bool,
+    ) -> Self {
+        let nodes: Vec<_> = index
+            .children_of(&system.id)
+            .iter()
+            .filter_map(|entity| match entity {
+                Entity::MepNode(node) if visible(entity) => Some(node),
+                _ => None,
+            })
+            .collect();
+        let mut adj: BTreeMap<&str, Vec<&str>> = nodes
+            .iter()
+            .map(|node| (node.id.as_str(), Vec::new()))
+            .collect();
+        let mut segments = Vec::new();
+        let mut total_length_m = 0.0;
+        for entity in index.children_of(&system.id) {
+            let Entity::MepSegment(seg) = entity else {
+                continue;
+            };
+            let (start, end) = (seg.start_node_id.as_str(), seg.end_node_id.as_str());
+            // A visible edge cannot connect through a phase-hidden endpoint.
+            if !visible(entity) || !adj.contains_key(start) || !adj.contains_key(end) {
+                continue;
             }
-            if let Some(b_list) = adj.get_mut(seg.end_node_id.as_str()) {
-                b_list.push(seg.start_node_id.as_str());
+            let Some(curve) = index.mep_segment_curve3(&seg.id) else {
+                continue;
+            };
+            let length = curve.length();
+            segments.push((seg, length));
+            total_length_m += length;
+            adj.entry(start).or_default().push(end);
+            adj.entry(end).or_default().push(start);
+        }
+
+        let mut visited = BTreeSet::new();
+        let mut connected_components = Vec::new();
+        for &id in adj.keys() {
+            if !visited.insert(id) {
+                continue;
             }
-        }
-    }
-
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    let mut connected_components: Vec<Vec<EntityId>> = Vec::new();
-    for nid in &node_ids {
-        if !visited.insert(nid.as_str()) {
-            continue;
-        }
-        let mut comp = Vec::new();
-        let mut queue = VecDeque::new();
-        queue.push_back(nid.as_str());
-        while let Some(cur) = queue.pop_front() {
-            comp.push(cur.to_owned());
-            if let Some(neighbors) = adj.get(cur) {
-                for &next in neighbors {
-                    if visited.insert(next) {
-                        queue.push_back(next);
-                    }
-                }
-            }
-        }
-        comp.sort();
-        connected_components.push(comp);
-    }
-
-    let mut terminal_node_ids = Vec::new();
-    let is_electrical = matches!(
-        sys.domain,
-        MepDomain::Power | MepDomain::Lighting | MepDomain::FireAlarm | MepDomain::Earthing
-    ) || matches!(sys.specs, Some(MepSystemSpecs::Electrical { .. }));
-    let mut elec_sum_va = 0.0;
-
-    for node_ent in &nodes {
-        let Entity::MepNode(node) = node_ent else {
-            continue;
-        };
-        let deg = adj.get(node.id.as_str()).map_or(0, Vec::len);
-        if deg <= 1
-            || node.port_ref.is_some()
-            || matches!(
-                node.kind,
-                MepNodeKind::Port | MepNodeKind::Cap | MepNodeKind::FreeEnd
-            )
-        {
-            terminal_node_ids.push(node.id.clone());
-        }
-
-        if is_electrical {
-            if let Some(port) = &node.port_ref {
-                if let Some(Entity::FamilyInstance(fi)) = index.get(&port.instance_id) {
-                    if let Some(Entity::FamilyType(ft)) = index.get(&fi.type_id) {
-                        if let Some(conn) = ft.connectors.iter().find(|c| c.id == port.connector_id)
-                        {
-                            if let Some(ConnectorSpecs::Electrical { load_va, .. }) =
-                                conn.rated_specs
-                            {
-                                elec_sum_va += load_va;
-                            }
+            let mut comp = Vec::new();
+            let mut queue = VecDeque::from([id]);
+            while let Some(cur) = queue.pop_front() {
+                comp.push(cur.to_owned());
+                if let Some(neighbors) = adj.get(cur) {
+                    for &next in neighbors {
+                        if visited.insert(next) {
+                            queue.push_back(next);
                         }
                     }
                 }
             }
+            comp.sort();
+            connected_components.push(comp);
+        }
+
+        let mut terminal_node_ids = Vec::new();
+        let mut open_end_ids = Vec::new();
+        let is_electrical = matches!(
+            system.domain,
+            MepDomain::Power | MepDomain::Lighting | MepDomain::FireAlarm | MepDomain::Earthing
+        ) || matches!(system.specs, Some(MepSystemSpecs::Electrical { .. }));
+        let mut electrical_load_va = is_electrical.then_some(0.0);
+        let mut rated_ports = BTreeSet::new();
+        for node in &nodes {
+            let degree = adj.get(node.id.as_str()).map_or(0, Vec::len);
+            let port = node
+                .port_ref
+                .as_ref()
+                .filter(|port| index.get(&port.instance_id).is_some_and(&visible));
+            if degree <= 1 && node.kind != MepNodeKind::Cap && port.is_none() {
+                open_end_ids.push(node.id.clone());
+            }
+            if degree <= 1
+                || port.is_some()
+                || matches!(
+                    node.kind,
+                    MepNodeKind::Port | MepNodeKind::Cap | MepNodeKind::FreeEnd
+                )
+            {
+                terminal_node_ids.push(node.id.clone());
+            }
+            if let (Some(load), Some(port)) = (&mut electrical_load_va, port) {
+                // Legacy graphs may bind multiple nodes to one physical connector.
+                // Preserve connectivity and node identities while counting its load once.
+                if rated_ports.insert((&port.instance_id, &port.connector_id)) {
+                    *load += electrical_port_load(index, port).unwrap_or_default();
+                }
+            }
+        }
+
+        let trace = MepSystemTrace {
+            system_id: system.id.clone(),
+            node_count: nodes.len(),
+            segment_count: segments.len(),
+            component_count: connected_components.len(),
+            is_connected: connected_components.len() <= 1,
+            connected_components,
+            terminal_node_ids,
+            total_length_m,
+            electrical_load_va,
+        };
+        Self {
+            trace,
+            nodes,
+            segments,
+            open_end_ids,
         }
     }
-    terminal_node_ids.sort();
+}
 
-    let component_count = connected_components.len();
-    let is_connected = component_count <= 1;
-
-    Ok(MepSystemTrace {
-        system_id: system_id.to_owned(),
-        node_count: node_ids.len(),
-        segment_count: segments.len(),
-        component_count,
-        is_connected,
-        connected_components,
-        terminal_node_ids,
-        total_length_m,
-        electrical_load_va: if is_electrical {
-            Some(elec_sum_va)
-        } else {
-            None
-        },
-    })
+fn electrical_port_load(index: &ModelIndex<'_>, port: &PortRef) -> Option<f64> {
+    let Entity::FamilyInstance(instance) = index.get(&port.instance_id)? else {
+        return None;
+    };
+    let Entity::FamilyType(family) = index.get(&instance.type_id)? else {
+        return None;
+    };
+    let connector = family
+        .connectors
+        .iter()
+        .find(|c| c.id == port.connector_id)?;
+    match connector.rated_specs {
+        Some(ConnectorSpecs::Electrical { load_va, .. }) => Some(load_va),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -496,11 +526,13 @@ fn build_clash_items(index: &ModelIndex<'_>, model: &BimboModel) -> Vec<ClashIte
                     }
                 }
 
-                let is_carrier = matches!(
-                    seg.kind,
-                    MepSegmentKind::CableTray | MepSegmentKind::Conduit
-                );
-                let shape = if is_carrier || is_rect_profile(index, &seg.type_id) {
+                // Round conduits need the contact point on their axis, not the
+                // midpoint between the segment box and the entire wall box.
+                let round_conduit = seg.kind == MepSegmentKind::Conduit
+                    && matches!(index.get(&seg.type_id), Some(Entity::ProfileType(p)) if matches!(p.profile, Profile2::Circle { .. }));
+                let boxed_carrier = seg.kind == MepSegmentKind::CableTray
+                    || (seg.kind == MepSegmentKind::Conduit && !round_conduit);
+                let shape = if boxed_carrier || is_rect_profile(index, &seg.type_id) {
                     if let Some(obbs) = segment_obbs_for_mep(&pts, index, &seg.type_id, seg) {
                         PhysicalShape::Obbs(obbs)
                     } else {
@@ -1604,16 +1636,6 @@ fn quat_rotate(q: [f64; 4], v: Point3) -> Point3 {
         v[1] + qw * ty + (qz * tx - qx * tz),
         v[2] + qw * tz + (qx * ty - qy * tx),
     ]
-}
-
-fn curve_3_length(curve: &Curve3) -> f64 {
-    let pts = curve.sample_polyline(0.05);
-    let mut sum = 0.0;
-    for pair in pts.windows(2) {
-        let d = sub3(pair[1], pair[0]);
-        sum += dot3(d, d).sqrt();
-    }
-    sum
 }
 
 fn sub3(a: Point3, b: Point3) -> Point3 {

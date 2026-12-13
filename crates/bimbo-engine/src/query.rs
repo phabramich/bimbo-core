@@ -599,8 +599,18 @@ where
                         queue.push(sub_id);
                     }
                 }
-                for shaft in index.shafts_intersecting_storey(&id) {
-                    out.insert(shaft.id().to_owned());
+                for entity in index.entities_of_type(EntityType::Shaft) {
+                    let Entity::Shaft(shaft) = entity else {
+                        continue;
+                    };
+                    // A change to a bounding storey can change cutouts on
+                    // other floors, even when the shaft itself is untouched.
+                    if shaft.base_storey_id == id || shaft.top_storey_id == id {
+                        out.insert(shaft.id.clone());
+                        queue.push(shaft.id.clone());
+                    } else if index.shaft_reaches_storey(shaft, &id) {
+                        out.insert(shaft.id.clone());
+                    }
                 }
             }
             Entity::Section(_) | Entity::Building(_) | Entity::MepSystem(_) => {
@@ -610,18 +620,19 @@ where
                     }
                 }
             }
-            Entity::Shaft(_) => {
-                for storey in index.entities_of_type(EntityType::Storey) {
-                    if index
-                        .shafts_intersecting_storey(storey.id())
-                        .iter()
-                        .any(|s| s.id() == id)
+            Entity::Shaft(shaft) => {
+                for entity in index.entities_of_type(EntityType::Slab) {
+                    if matches!(entity, Entity::Slab(slab) if index.shaft_reaches_slab(shaft, slab))
                     {
-                        for child in index.children_of(storey.id()) {
-                            if matches!(child, Entity::Slab(_) | Entity::Roof(_)) {
-                                out.insert(child.id().to_owned());
-                            }
-                        }
+                        out.insert(entity.id().to_owned());
+                    }
+                }
+                for roof in index.entities_of_type(EntityType::Roof) {
+                    if roof
+                        .parent()
+                        .is_some_and(|id| index.shaft_reaches_storey(shaft, id))
+                    {
+                        out.insert(roof.id().to_owned());
                     }
                 }
             }
@@ -634,6 +645,21 @@ where
         }
     }
 
+    // Node symbol size depends on incident profiles. Include both endpoints
+    // without recursively invalidating the rest of the connected network.
+    let endpoints: Vec<_> = out
+        .iter()
+        .chain(&touched_set)
+        .filter_map(|id| {
+            if let Some(Entity::MepSegment(seg)) = index.get(id) {
+                Some([seg.start_node_id.clone(), seg.end_node_id.clone()])
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .collect();
+    out.extend(endpoints);
     for tid in &touched_set {
         out.remove(tid);
     }
@@ -747,18 +773,10 @@ pub fn compute_quantities(
         match ent {
             Entity::Slab(slab) if slab.kind == SlabKind::Floor => {
                 let poly = slab.geometry.to_polygon(0.02);
-                let mut area = polygon_area(&poly);
-                if let Some(storey_id) = index.storey_of(&slab.id) {
-                    for sh_ent in index.shafts_intersecting_storey(storey_id) {
-                        if visible(sh_ent) {
-                            if let Entity::Shaft(sh) = sh_ent {
-                                let sh_poly = sh.geometry.to_polygon(0.02);
-                                area = (area - polygon_area(&sh_poly)).max(0.0);
-                            }
-                        }
-                    }
-                }
-                total_gross_floor_area_m2 += area;
+                let shafts = index.shaft_cutters_for_slab(slab, as_of_phase_id, 0.02);
+                // Gross floor area includes explicit planar openings, while
+                // built-in slab holes and through shafts are excluded.
+                total_gross_floor_area_m2 += crate::area::remaining_area(&poly, &shafts);
             }
             Entity::Space(sp) => {
                 let poly = sp.geometry.to_polygon(0.02);

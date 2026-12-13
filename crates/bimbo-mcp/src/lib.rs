@@ -303,13 +303,12 @@ mod tests {
         assert_eq!(ping["id"], "p1");
         assert_eq!(ping["result"], json!({}));
 
-        // tools/list returns all 14 tools with valid inputSchema
+        // tools/list returns all tools with valid inputSchema
         let list = rpc_call(
             &backend,
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
         );
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
         let expected_names = [
             "doc_list",
             "doc_create",
@@ -327,8 +326,10 @@ mod tests {
             "detect_clashes",
             "trace_mep_system",
             "compute_quantities",
+            "coordination",
             "render_storey_svg",
         ];
+        assert_eq!(tools.len(), expected_names.len());
         for expected in expected_names {
             let tool = tools
                 .iter()
@@ -1017,6 +1018,17 @@ mod tests {
         assert!(!is_err, "detect_clashes failed: {clash_res}");
         assert_eq!(clash_res["total"], 1);
         assert_eq!(clash_res["clashes"][0]["kind"], "mepStructural");
+
+        let (report, is_err) =
+            tool_call(&backend, 6, "coordination", json!({ "docId": "mep-mcp" }));
+        assert!(!is_err, "coordination failed: {report}");
+        assert_eq!(report["revision"], 1);
+        assert_eq!(report["systems"][0]["id"], sys_id);
+        assert_eq!(report["systems"][0]["lengthM"], trace_res["totalLengthM"]);
+        assert_eq!(
+            report["systems"][0]["openEndIds"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]

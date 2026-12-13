@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entities::{
     CoveringSurface, Entity, EntityId, FootingGeometry, HostPlacement, MassForm, OpeningPlacement,
-    RailingSource, RampPart, RebarSpec, RoofForm, ShapeAsset, SiteGeometry, StairPart,
+    RailingSource, RampPart, RebarSpec, RoofForm, ShaftEntity, ShapeAsset, SiteGeometry,
+    SlabEntity, StairPart,
 };
 use crate::enums::{EntityType, WallSide};
 use crate::geometry::{
     compose_placement2, compose_placement2_with_placement3, quat_from_z_angle, quat_rotate_point3,
     transform_point3, transform_point3_by_placement3, Aabb3, Curve3, Placement2, Placement3,
-    Point2, Point3, VerticalSpan,
+    Point2, Point3, Polygon2, VerticalSpan,
 };
 use crate::model::BimboModel;
 use crate::EPS;
@@ -719,42 +720,121 @@ impl<'a> ModelIndex<'a> {
     /// Returns all `Shaft` entities whose vertical Z range overlaps `storey_id` in the same `Building`
     /// (and same `Section`, if the shaft is parented to a `Section`).
     pub fn shafts_intersecting_storey(&self, storey_id: &str) -> Vec<&'a Entity> {
-        let Some(Entity::Storey(storey)) = self.get(storey_id) else {
-            return Vec::new();
-        };
-        let Some(sz0) = self.world_z_of_storey(storey_id) else {
-            return Vec::new();
-        };
-        let sz1 = sz0 + storey.height;
-        let bldg_id = self.building_of(storey_id);
-        let sec_id = self.section_of(storey_id);
+        self.entities_of_type(EntityType::Shaft)
+            .iter()
+            .copied()
+            .filter(|entity| {
+                matches!(entity, Entity::Shaft(shaft) if self.shaft_reaches_storey(shaft, storey_id))
+            })
+            .collect()
+    }
 
-        let mut out = Vec::new();
-        for &entity in self.entities_of_type(EntityType::Shaft) {
+    /// Check the nominal floor range. Slab cutouts use the slab's own Z range.
+    pub fn shaft_reaches_storey(&self, shaft: &ShaftEntity, storey_id: &str) -> bool {
+        let Some(Entity::Storey(storey)) = self.get(storey_id) else {
+            return false;
+        };
+        self.world_z_of_storey(storey_id)
+            .is_some_and(|z| self.shaft_overlaps(shaft, storey_id, z, z + storey.height))
+    }
+
+    fn shaft_overlaps(&self, shaft: &ShaftEntity, storey_id: &str, bottom: f64, top: f64) -> bool {
+        if self.building_of(&shaft.id) != self.building_of(storey_id)
+            || self
+                .section_of(&shaft.id)
+                .is_some_and(|s| Some(s) != self.section_of(storey_id))
+        {
+            return false;
+        }
+        let (Some(base), Some(end)) = (
+            self.world_z_of_storey(&shaft.base_storey_id),
+            self.world_z_of_storey(&shaft.top_storey_id),
+        ) else {
+            return false;
+        };
+        base + shaft.base_offset <= top + EPS && end + shaft.top_offset >= bottom - EPS
+    }
+
+    /// Vertical and ownership broad phase. A floor extends *below* its top
+    /// datum and can sit outside the nominal range of its parent storey.
+    /// Sloped slabs use the nominal top at the slope origin.
+    pub fn shaft_reaches_slab(&self, shaft: &ShaftEntity, slab: &SlabEntity) -> bool {
+        let Some(sid) = slab.parent.as_deref() else {
+            return false;
+        };
+        let Some(z) = self.world_z_of_storey(sid) else {
+            return false;
+        };
+        let top = z + slab.elevation_offset;
+        self.shaft_overlaps(
+            shaft,
+            sid,
+            top - self.assembly_thickness(&slab.type_id),
+            top,
+        )
+    }
+
+    /// Active shaft footprints in the slab's local XY frame. Callers perform
+    /// the planar subtraction so that overlaps and existing holes count once.
+    pub fn shaft_cutters_for_slab(
+        &self,
+        slab: &SlabEntity,
+        phase: Option<&str>,
+        chord_error: f64,
+    ) -> Vec<Polygon2> {
+        self.shaft_cutters_with_ids(slab, phase, chord_error)
+            .into_iter()
+            .map(|(_, poly)| poly)
+            .collect()
+    }
+
+    /// Same footprints, with source identity for per-slab opening relationships.
+    pub fn shaft_cutters_with_ids(
+        &self,
+        slab: &SlabEntity,
+        phase: Option<&str>,
+        chord_error: f64,
+    ) -> Vec<(&str, Polygon2)> {
+        let mut cutters = Vec::new();
+        if self.entities_of_type(EntityType::Shaft).is_empty() {
+            return cutters;
+        }
+        let bounds = slab.geometry.aabb2();
+        for entity in self.entities_of_type(EntityType::Shaft) {
             let Entity::Shaft(shaft) = entity else {
                 continue;
             };
-            if self.building_of(shaft.id.as_str()) != bldg_id {
+            if phase.is_some_and(|id| !self.entity_visible_in_phase(entity, id))
+                || !self.shaft_reaches_slab(shaft, slab)
+            {
                 continue;
             }
-            if let Some(shaft_sec) = self.section_of(shaft.id.as_str()) {
-                if sec_id != Some(shaft_sec) {
+            let mut poly = shaft.geometry.to_polygon(chord_error);
+            // Section-owned shafts are already local. For a building shaft
+            // only the section transform separates the frames.
+            if self.section_of(&shaft.id).is_none() {
+                if let Some(Entity::Section(section)) =
+                    self.ancestor_of_type(&slab.id, EntityType::Section)
+                {
+                    let (sin, cos) = section.placement.rotation_z.sin_cos();
+                    let [x, y, _] = section.placement.position;
+                    for p in poly.outer.iter_mut().chain(poly.holes.iter_mut().flatten()) {
+                        let (dx, dy) = (p[0] - x, p[1] - y);
+                        *p = [dx * cos + dy * sin, -dx * sin + dy * cos];
+                    }
+                }
+            }
+            if let (Some(a), Some(b)) = (
+                &bounds,
+                crate::Aabb2::from_points(poly.outer.iter().copied()),
+            ) {
+                if !a.intersects(&b) {
                     continue;
                 }
             }
-            let (Some(bz), Some(tz)) = (
-                self.world_z_of_storey(&shaft.base_storey_id),
-                self.world_z_of_storey(&shaft.top_storey_id),
-            ) else {
-                continue;
-            };
-            let z0 = bz + shaft.base_offset;
-            let z1 = tz + shaft.top_offset;
-            if z1 >= sz0 - EPS && z0 <= sz1 + EPS {
-                out.push(entity);
-            }
+            cutters.push((shaft.id.as_str(), poly));
         }
-        out
+        cutters
     }
 
     /// Computes world-space axis-aligned bounding box for spatial entities.

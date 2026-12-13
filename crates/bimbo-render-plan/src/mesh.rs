@@ -6,14 +6,14 @@ use bimbo_schema::{
     quat_from_z_angle, quat_identity, ring_signed_area, transform_point2, transform_point3,
     transform_point3_by_placement3, Aabb2, Aabb3, BimboModel, BrepFormat, ColumnEntity,
     CoveringEntity, CoveringSurface, CurtainGridEdgeRef, CurtainPanelReplacement,
-    CurtainWallEntity, Curve2, Entity, EntityId, EntityType, FamilyInstanceEntity, FootingEntity,
-    FootingGeometry, GridLayoutRule, HostPlacement, LayerRole, MassEntity, MassForm, MassOperation,
-    MassUsage, MaterialLayer, MemberEntity, MepNodeEntity, MepSegmentEntity, MeshFormat,
-    ModelIndex, OpeningEntity, OpeningKind, OpeningPlacement, Placement2, Placement3, Point2,
-    Point3, Polygon2, Profile2, RailingEntity, RailingSource, RampEntity, RampPart, RebarSpec,
-    ReinforcementEntity, RoofEntity, RoofForm, SectionJustify, ShapeAsset, SiteElementEntity,
-    SiteElementKind, SiteGeometry, SlabEntity, SolidPrim, SpaceEntity, SpaceFunction, StairEntity,
-    StairPart, TerrainEntity, WallEntity, WallSide, EPS,
+    CurtainWallEntity, Curve2, Curve3, Entity, EntityId, EntityType, FamilyInstanceEntity,
+    FootingEntity, FootingGeometry, GridLayoutRule, HostPlacement, LayerRole, MassEntity, MassForm,
+    MassOperation, MassUsage, MaterialLayer, MemberEntity, MepNodeEntity, MepSegmentEntity,
+    MeshFormat, ModelIndex, OpeningEntity, OpeningKind, OpeningPlacement, Placement2, Placement3,
+    Point2, Point3, Polygon2, Profile2, RailingEntity, RailingSource, RampEntity, RampPart,
+    RebarSpec, ReinforcementEntity, RoofEntity, RoofForm, SectionJustify, ShapeAsset,
+    SiteElementEntity, SiteElementKind, SiteGeometry, SlabEntity, SolidPrim, SpaceEntity,
+    SpaceFunction, StairEntity, StairPart, TerrainEntity, WallEntity, WallSide, EPS,
 };
 
 use crate::poly2d::{
@@ -52,6 +52,27 @@ pub(crate) fn space_function_color(function: SpaceFunction) -> &'static str {
 }
 
 pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> RenderPlan {
+    build_render_plan_impl(model, opts, None)
+}
+
+/// Builds the same projection as [`build_render_plan`], restricted to the supplied entity IDs.
+///
+/// The filter applies to the owner entity ID of every mesh, line, and instance. Entities outside
+/// the filter are still available through `ModelIndex` as dependencies, so hosts, types, storeys,
+/// and shafts resolve exactly as they do in a full render plan.
+pub fn build_render_plan_partial(
+    model: &BimboModel,
+    opts: &RenderPlanOptions,
+    entity_ids: &BTreeSet<EntityId>,
+) -> RenderPlan {
+    build_render_plan_impl(model, opts, Some(entity_ids))
+}
+
+fn build_render_plan_impl(
+    model: &BimboModel,
+    opts: &RenderPlanOptions,
+    entity_filter: Option<&BTreeSet<EntityId>>,
+) -> RenderPlan {
     let index = ModelIndex::build(model);
     let max_err = if opts.max_chord_err.is_finite() && opts.max_chord_err > 1e-4 {
         opts.max_chord_err
@@ -64,12 +85,11 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
         .as_ref()
         .map(|ids| ids.iter().map(String::as_str).collect());
 
-    let allowed_buildings: Option<BTreeSet<&str>> = storey_filter.as_ref().map(|storey_ids| {
+    let allowed_frames: Option<BTreeSet<&str>> = storey_filter.as_ref().map(|storey_ids| {
         let mut set = BTreeSet::new();
         for sid in storey_ids {
-            if let Some(bid) = index.building_of(sid) {
-                set.insert(bid);
-            }
+            set.extend(index.building_of(sid));
+            set.extend(index.section_of(sid));
         }
         set
     });
@@ -80,8 +100,13 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
 
     for entity_arc in model.entities.values() {
         let entity = entity_arc.as_ref();
+        if let Some(filter) = entity_filter {
+            if !filter.contains(entity.id()) {
+                continue;
+            }
+        }
         if let Some(ref phase_id) = opts.phase_id {
-            if !index.entity_visible_in_phase(entity, phase_id) {
+            if !visible_in_phase(&index, entity, phase_id) {
                 continue;
             }
         }
@@ -102,9 +127,7 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
                     continue;
                 }
                 if let Some((mesh, inst)) = build_opening_render(&index, opening, max_err) {
-                    if let Some(m) = mesh {
-                        meshes.push(m);
-                    }
+                    meshes.extend(mesh);
                     if let Some(i) = inst {
                         instances.push(i);
                     }
@@ -114,7 +137,8 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
                 if !storey_matches(&index, slab.id.as_str(), storey_filter.as_ref()) {
                     continue;
                 }
-                if let Some(mesh) = build_slab_mesh(&index, slab, max_err) {
+                if let Some(mesh) = build_slab_mesh(&index, slab, opts.phase_id.as_deref(), max_err)
+                {
                     meshes.push(mesh);
                 }
             }
@@ -199,11 +223,12 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
                     continue;
                 }
                 let bldg_id = index.building_of(axis.id.as_str());
-                if let Some(ref allowed) = allowed_buildings {
-                    let Some(bid) = bldg_id else {
-                        continue;
-                    };
-                    if !allowed.contains(bid) {
+                if let Some(ref allowed) = allowed_frames {
+                    if !axis
+                        .parent
+                        .as_deref()
+                        .is_some_and(|id| allowed.contains(id))
+                    {
                         continue;
                     }
                 }
@@ -236,11 +261,9 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
                 };
                 match &ft.shape {
                     ShapeAsset::Primitives { items } => {
-                        if let Some(mesh) = build_family_instance_primitives_mesh(
+                        meshes.extend(build_family_instance_primitives_meshes(
                             &index, fi, items, &world_p, max_err,
-                        ) {
-                            meshes.push(mesh);
-                        }
+                        ));
                     }
                     ShapeAsset::MeshRef { .. } | ShapeAsset::BrepRef { .. } => {
                         if let Some(inst) = build_instance_mesh_ref(
@@ -374,7 +397,34 @@ pub fn build_render_plan(model: &BimboModel, opts: &RenderPlanOptions) -> Render
     }
 }
 
-fn storey_matches(
+// A segment has no geometry in a phase without its network or either endpoint.
+// An inline device also depends on the segment that defines its placement.
+fn visible_in_phase(index: &ModelIndex<'_>, entity: &Entity, phase: &str) -> bool {
+    let visible = |id: &str| {
+        index
+            .get(id)
+            .is_some_and(|e| index.entity_visible_in_phase(e, phase))
+    };
+    let segment_visible = |seg: &MepSegmentEntity| {
+        seg.parent.as_deref().is_some_and(visible)
+            && visible(&seg.start_node_id)
+            && visible(&seg.end_node_id)
+    };
+    index.entity_visible_in_phase(entity, phase)
+        && match entity {
+            Entity::MepNode(n) => n.parent.as_deref().is_some_and(visible),
+            Entity::MepSegment(s) => segment_visible(s),
+            Entity::FamilyInstance(fi) => match &fi.placement {
+                HostPlacement::Inline { segment_id, .. } => {
+                    matches!(index.get(segment_id), Some(Entity::MepSegment(s)) if visible(segment_id) && segment_visible(s))
+                }
+                _ => true,
+            },
+            _ => true,
+        }
+}
+
+pub(crate) fn storey_matches(
     index: &ModelIndex<'_>,
     entity_id: &str,
     storey_filter: Option<&BTreeSet<&str>>,
@@ -395,7 +445,10 @@ fn storey_matches(
     false
 }
 
-fn mep_node_storey_matches(
+// Explicit tags locate nodes, even for site services. Untagged geometry
+// falls back to centreline elevation within the owning frame. The half-open
+// floor interval assigns a horizontal run at a datum to the floor above.
+pub(crate) fn mep_node_storey_matches(
     index: &ModelIndex<'_>,
     node: &MepNodeEntity,
     storey_filter: Option<&BTreeSet<&str>>,
@@ -404,18 +457,18 @@ fn mep_node_storey_matches(
         return true;
     };
     if let Some(sid) = &node.storey_id {
-        if filter.contains(sid.as_str()) {
-            return true;
-        }
+        return filter.contains(sid.as_str());
     }
     let Some(sys_id) = node.parent.as_deref() else {
         return false;
     };
     let wz = index.mep_system_frame(sys_id).position[2] + node.position[2];
-    z_overlaps_filtered_storeys(index, wz, wz, filter)
+    filter
+        .iter()
+        .any(|sid| overlaps_storey(index, sys_id, sid, wz, wz))
 }
 
-fn mep_segment_storey_matches(
+pub(crate) fn mep_segment_storey_matches(
     index: &ModelIndex<'_>,
     seg: &MepSegmentEntity,
     storey_filter: Option<&BTreeSet<&str>>,
@@ -423,39 +476,77 @@ fn mep_segment_storey_matches(
     let Some(filter) = storey_filter else {
         return true;
     };
-    for nid in [&seg.start_node_id, &seg.end_node_id] {
-        if let Some(Entity::MepNode(node)) = index.get(nid) {
-            if node
-                .storey_id
-                .as_deref()
-                .is_some_and(|sid| filter.contains(sid))
-            {
-                return true;
-            }
-        }
+    let tags = [&seg.start_node_id, &seg.end_node_id].map(|id| match index.get(id) {
+        Some(Entity::MepNode(node)) => node.storey_id.as_deref(),
+        _ => None,
+    });
+    if tags.iter().flatten().any(|sid| filter.contains(sid)) {
+        return true;
     }
-    if let Some(aabb) = index.world_aabb(&seg.id) {
-        return z_overlaps_filtered_storeys(index, aabb.min[2], aabb.max[2], filter);
+    if tags[0].is_some() && tags[0] == tags[1] && seg.mid_point.is_none() {
+        return false;
     }
-    false
+
+    let (Some(sys_id), Some(curve)) = (seg.parent.as_deref(), index.mep_segment_curve3(&seg.id))
+    else {
+        return false;
+    };
+    let dz = index.mep_system_frame(sys_id).position[2];
+    let (lo, hi) = centerline_z_range(&curve);
+    filter.iter().any(|sid| {
+        // A riser can cross intermediate floors without nodes there. A tagged
+        // riser belongs to those wings alone, even for building/site systems.
+        (tags == [None, None]
+            || tags.iter().flatten().any(|tag| {
+                index.get(tag).and_then(Entity::parent) == index.get(sid).and_then(Entity::parent)
+            }))
+            && overlaps_storey(index, sys_id, sid, lo + dz, hi + dz)
+    })
 }
 
-fn z_overlaps_filtered_storeys(
-    index: &ModelIndex<'_>,
-    z_min: f64,
-    z_max: f64,
-    filter: &BTreeSet<&str>,
-) -> bool {
-    for &sid in filter {
-        if let Some(Entity::Storey(st)) = index.get(sid) {
-            let sz0 = index.world_z_of_storey(sid).unwrap_or(st.elevation) - 0.1;
-            let sz1 = sz0 + st.height + 0.2;
-            if z_max >= sz0 && z_min <= sz1 {
-                return true;
+fn centerline_z_range(curve: &Curve3) -> (f64, f64) {
+    let (a, b) = (curve.start()[2], curve.end()[2]);
+    let (mut lo, mut hi) = (a.min(b), a.max(b));
+    if let Curve3::Arc { mid, .. } = curve {
+        lo = lo.min(mid[2]);
+        hi = hi.max(mid[2]);
+        if let Some((c, r, u, v, sweep)) = curve.arc3_frame() {
+            // z(t) = c.z + r * (u.z cos(t) + v.z sin(t)). Test the exact
+            // extrema so filtering is independent of the tessellation error.
+            let peak = v[2].atan2(u[2]);
+            for t in [peak, peak + PI] {
+                if (t * sweep.signum()).rem_euclid(2.0 * PI) <= sweep.abs() {
+                    let z = c[2] + r * (u[2] * t.cos() + v[2] * t.sin());
+                    lo = lo.min(z);
+                    hi = hi.max(z);
+                }
             }
         }
     }
-    false
+    (lo, hi)
+}
+
+fn overlaps_storey(index: &ModelIndex<'_>, sys_id: &str, sid: &str, lo: f64, hi: f64) -> bool {
+    let Some(Entity::Storey(storey)) = index.get(sid) else {
+        return false;
+    };
+    let Some(owner) = index
+        .get(sys_id)
+        .and_then(Entity::parent)
+        .and_then(|id| index.get(id))
+    else {
+        return false;
+    };
+    let in_scope = match owner {
+        Entity::Section(section) => storey.parent.as_deref() == Some(&section.id),
+        Entity::Building(building) => index.building_of(sid) == Some(&building.id),
+        Entity::Site(_) => true,
+        _ => false,
+    };
+    in_scope
+        && index
+            .world_z_of_storey(sid)
+            .is_some_and(|base| hi >= base - EPS && lo < base + storey.height - EPS)
 }
 
 struct EntityFrame {
@@ -957,7 +1048,7 @@ fn build_opening_render(
     index: &ModelIndex<'_>,
     opening: &OpeningEntity,
     max_chord_err: f64,
-) -> Option<(Option<RenderMesh>, Option<InstanceMeshRef>)> {
+) -> Option<(Vec<RenderMesh>, Option<InstanceMeshRef>)> {
     if let (
         OpeningPlacement::Wall {
             offset_along_axis,
@@ -1013,29 +1104,30 @@ fn build_opening_render(
                         .or(ot.frame_material_id.as_deref());
                     match &ft.shape {
                         ShapeAsset::Primitives { items } => {
-                            let mut builder = MeshBuilder::new();
-                            for item in items {
-                                push_solid_prim(
-                                    &mut builder,
-                                    item,
-                                    &world_p,
-                                    scale,
-                                    opening.flip_hand,
-                                    max_chord_err,
-                                );
-                            }
-                            let style = mat_override
-                                .or_else(|| items.iter().find_map(SolidPrim::material_id))
-                                .map(|mid| material_style_by_id(index, mid))
-                                .or_else(|| opening_style(index, opening))?;
-                            let mesh = builder.finish(
-                                opening.id.clone(),
-                                EntityType::Opening,
-                                opening.name.clone(),
-                                &frame,
-                                style,
-                            );
-                            return Some((mesh, None));
+                            let fallback = opening_style(index, opening)?;
+                            let meshes = primitive_batches(
+                                items,
+                                mat_override,
+                                &world_p,
+                                scale,
+                                opening.flip_hand,
+                                max_chord_err,
+                            )
+                            .into_iter()
+                            .filter_map(|(material, builder)| {
+                                let style = material
+                                    .map(|id| material_style_by_id(index, id))
+                                    .unwrap_or_else(|| fallback.clone());
+                                builder.finish(
+                                    opening.id.clone(),
+                                    EntityType::Opening,
+                                    opening.name.clone(),
+                                    &frame,
+                                    style,
+                                )
+                            })
+                            .collect();
+                            return Some((meshes, None));
                         }
                         ShapeAsset::MeshRef { .. } | ShapeAsset::BrepRef { .. } => {
                             let inst = build_instance_mesh_ref(
@@ -1047,7 +1139,7 @@ fn build_opening_render(
                                 opening.flip_hand,
                                 mat_override,
                             );
-                            return Some((None, inst));
+                            return Some((Vec::new(), inst));
                         }
                     }
                 }
@@ -1055,7 +1147,7 @@ fn build_opening_render(
         }
     }
 
-    build_opening_mesh(index, opening, max_chord_err).map(|m| (Some(m), None))
+    build_opening_mesh(index, opening, max_chord_err).map(|m| (vec![m], None))
 }
 
 fn build_opening_mesh(
@@ -1272,43 +1364,33 @@ fn planar_opening_cutters(
         .collect()
 }
 
-fn shaft_cutters_for_slab(
-    index: &ModelIndex<'_>,
-    slab: &SlabEntity,
-    max_chord_err: f64,
-) -> Vec<Polygon2> {
-    let Some(storey_id) = index.storey_of(&slab.id) else {
-        return Vec::new();
-    };
-    let Some(storey_wp) = index.world_placement_of_storey(storey_id) else {
-        return Vec::new();
-    };
-    let storey_z = storey_wp.position[2];
+pub(crate) fn world_xy_to_storey_local(world: Point2, storey_wp: &Placement2) -> Point2 {
+    let dx = world[0] - storey_wp.position[0];
+    let dy = world[1] - storey_wp.position[1];
+    let (sin_r, cos_r) = storey_wp.rotation_z.sin_cos();
+    [dx * cos_r + dy * sin_r, -dx * sin_r + dy * cos_r]
+}
 
-    let mut cutters = Vec::new();
-    for ent in index.shafts_intersecting_storey(storey_id) {
-        let Entity::Shaft(shaft) = ent else {
-            continue;
-        };
-        let (Some(bz), Some(tz)) = (
-            index.world_z_of_storey(&shaft.base_storey_id),
-            index.world_z_of_storey(&shaft.top_storey_id),
-        ) else {
-            continue;
-        };
-        let shaft_z0 = bz + shaft.base_offset;
-        let shaft_z1 = tz + shaft.top_offset;
-        let slab_z = storey_z + slab.elevation_offset;
-        if shaft_z0 <= slab_z + EPS && shaft_z1 >= slab_z - 1.0 {
-            cutters.push(shaft.geometry.to_polygon(max_chord_err));
-        }
+// Building shafts can pass through several independently rotated sections.
+pub(crate) fn polygon_in_storey(
+    mut polygon: Polygon2,
+    frame: &Placement2,
+    storey_wp: &Placement2,
+) -> Polygon2 {
+    for point in polygon
+        .outer
+        .iter_mut()
+        .chain(polygon.holes.iter_mut().flatten())
+    {
+        *point = world_xy_to_storey_local(transform_point2(*point, frame), storey_wp);
     }
-    cutters
+    polygon
 }
 
 fn build_slab_mesh(
     index: &ModelIndex<'_>,
     slab: &SlabEntity,
+    phase: Option<&str>,
     max_chord_err: f64,
 ) -> Option<RenderMesh> {
     let Entity::AssemblyType(at) = index.get(&slab.type_id)? else {
@@ -1322,7 +1404,7 @@ fn build_slab_mesh(
     let poly = slab.geometry.to_polygon(max_chord_err);
 
     let mut cutters = planar_opening_cutters(index, slab.id.as_str(), max_chord_err);
-    cutters.extend(shaft_cutters_for_slab(index, slab, max_chord_err));
+    cutters.extend(index.shaft_cutters_for_slab(slab, phase, max_chord_err));
 
     let mut builder = MeshBuilder::new();
     if !extrude_sloped_polygon(
@@ -2944,44 +3026,60 @@ fn build_roof_instance_ref(index: &ModelIndex<'_>, roof: &RoofEntity) -> Option<
     build_instance_mesh_ref(index, roof.id.clone(), shape, &placement, None, false, None)
 }
 
-fn build_family_instance_primitives_mesh(
+// Each material needs its own draw batch, while picking, filtering and export
+// must keep all parts attached to the same semantic owner.
+fn primitive_batches<'a>(
+    items: &'a [SolidPrim],
+    material_override: Option<&'a str>,
+    world_p: &Placement3,
+    scale: Option<Point3>,
+    mirrored: bool,
+    max_chord_err: f64,
+) -> BTreeMap<Option<&'a str>, MeshBuilder> {
+    let mut batches = BTreeMap::new();
+    let default = items.iter().find_map(SolidPrim::material_id);
+    for item in items {
+        let key = material_override.or(item.material_id()).or(default);
+        let builder = batches.entry(key).or_insert_with(MeshBuilder::new);
+        push_solid_prim(builder, item, world_p, scale, mirrored, max_chord_err);
+    }
+    batches
+}
+
+fn build_family_instance_primitives_meshes(
     index: &ModelIndex<'_>,
     fi: &FamilyInstanceEntity,
     items: &[SolidPrim],
     world_p: &Placement3,
     max_chord_err: f64,
-) -> Option<RenderMesh> {
+) -> Vec<RenderMesh> {
     let frame = resolve_frame(index, fi.id.as_str());
-    let mut builder = MeshBuilder::new();
-    for item in items {
-        push_solid_prim(
-            &mut builder,
-            item,
-            world_p,
-            fi.scale,
-            fi.mirrored,
-            max_chord_err,
-        );
-    }
-    let mat_id = fi
-        .material_override_id
-        .as_deref()
-        .or_else(|| items.iter().find_map(SolidPrim::material_id));
-    let style = match mat_id {
-        Some(mid) => material_style_by_id(index, mid),
-        None => MeshStyle {
-            material_id: None,
-            color: DEFAULT_COLOR.to_owned(),
-            opacity: 1.0,
-        },
-    };
-    builder.finish(
-        fi.id.clone(),
-        EntityType::FamilyInstance,
-        fi.name.clone(),
-        &frame,
-        style,
+    primitive_batches(
+        items,
+        fi.material_override_id.as_deref(),
+        world_p,
+        fi.scale,
+        fi.mirrored,
+        max_chord_err,
     )
+    .into_iter()
+    .filter_map(|(mid, builder)| {
+        let style = mid
+            .map(|id| material_style_by_id(index, id))
+            .unwrap_or_else(|| MeshStyle {
+                material_id: None,
+                color: DEFAULT_COLOR.to_owned(),
+                opacity: 1.0,
+            });
+        builder.finish(
+            fi.id.clone(),
+            EntityType::FamilyInstance,
+            fi.name.clone(),
+            &frame,
+            style,
+        )
+    })
+    .collect()
 }
 
 fn push_prim_quad(

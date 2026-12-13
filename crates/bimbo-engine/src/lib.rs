@@ -1,7 +1,9 @@
 //! Layer 2: transactional BIM storage engine (Memory & SQLite), CAS, idempotency, auto-undo/redo, and query API.
 
+mod area;
 pub mod canonical;
 pub mod clash;
+pub mod coordination;
 pub mod engine;
 pub mod error;
 pub mod query;
@@ -11,6 +13,10 @@ pub mod types;
 
 pub use canonical::{canonical_json_bytes, fingerprint_value, normalize_json, sha256_hex};
 pub use clash::{detect_clashes, trace_mep_system, ClashKind, ClashReport, MepSystemTrace};
+pub use coordination::{
+    coordination_report, CoordinationReport, EquipmentPort, EquipmentRow, RoomScheduleRow,
+    RoomZone, SystemRun, SystemScheduleRow,
+};
 pub use engine::BimEngine;
 pub use error::EngineError;
 pub use query::{
@@ -878,6 +884,104 @@ mod tests {
     }
 
     #[test]
+    fn gross_area_clips_each_slab_in_its_frame_and_active_phase() {
+        use bimbo_schema::{validate_model, BimboModel, PhaseEntity, PhaseKind, PhaseSpan};
+        let mut model = BimboModel::empty_site("site:main", "Area test");
+        let mut entities = full_v02_entities();
+        for entity in &mut entities {
+            if let Entity::Section(section) = entity {
+                section.placement = Placement2 {
+                    position: [100.0, 200.0, 7.0],
+                    rotation_z: std::f64::consts::FRAC_PI_2,
+                };
+            }
+        }
+        for (id, order) in [("before", 0), ("after", 1)] {
+            entities.push(Entity::Phase(PhaseEntity {
+                id: id.into(),
+                name: id.into(),
+                parent: Some("site:main".into()),
+                meta: Default::default(),
+                order,
+                kind: PhaseKind::Stage,
+            }));
+        }
+        // In the rotated section the building shaft spans [7,12] x [1,3].
+        // It overlaps the original shaft by 2 m² and extends beyond the slab.
+        entities.push(Entity::Shaft(ShaftEntity {
+            id: "shared".into(),
+            name: "Shared".into(),
+            parent: Some("bldg:1".into()),
+            meta: EntityMeta {
+                phase: Some(PhaseSpan {
+                    created_phase_id: "after".into(),
+                    demolished_phase_id: None,
+                }),
+                ..Default::default()
+            },
+            geometry: rect_region(97.0, 207.0, 99.0, 212.0),
+            base_storey_id: "storey:1".into(),
+            top_storey_id: "storey:2".into(),
+            base_offset: -1.0,
+            top_offset: 0.0,
+        }));
+        // A service void crosses the lower part of the 250 mm slab, but
+        // does not reach the storey's nominal vertical range.
+        entities.push(Entity::Shaft(ShaftEntity {
+            id: "below".into(),
+            name: "Below".into(),
+            parent: Some("sect:1".into()),
+            meta: Default::default(),
+            geometry: rect_region(4.0, 1.0, 5.0, 2.0),
+            base_storey_id: "storey:1".into(),
+            top_storey_id: "storey:1".into(),
+            base_offset: -0.5,
+            top_offset: -0.1,
+        }));
+        entities.push(Entity::Slab(SlabEntity {
+            id: "remote".into(),
+            name: "Remote".into(),
+            parent: Some("storey:1".into()),
+            type_id: "asm:slab".into(),
+            kind: SlabKind::Floor,
+            meta: Default::default(),
+            geometry: rect_region(20.0, 0.0, 22.0, 2.0),
+            elevation_offset: 0.0,
+            slope: None,
+            structural: true,
+        }));
+        entities.push(Entity::Opening(OpeningEntity {
+            id: "hatch".into(),
+            name: "Hatch".into(),
+            parent: Some("slab:1".into()),
+            type_id: None,
+            kind: OpeningKind::Void,
+            meta: Default::default(),
+            placement: OpeningPlacement::Planar {
+                geometry: rect_region(1.0, 1.0, 2.0, 2.0),
+            },
+            flip_facing: false,
+            flip_hand: false,
+        }));
+        for entity in entities {
+            model.entities.insert(entity.id().into(), Arc::new(entity));
+        }
+        assert_eq!(validate_model(&model), Ok(()));
+        let area = |phase| compute_quantities("test", &model, phase).total_gross_floor_area_m2;
+        assert!((area(Some("before")) - 79.0).abs() < 1e-8);
+        assert!((area(Some("after")) - 75.0).abs() < 1e-8);
+        assert!(dependent_entity_ids(&model, ["below"]).contains("slab:1"));
+        if let Entity::Shaft(shaft) = Arc::make_mut(model.entities.get_mut("below").unwrap()) {
+            shaft.top_offset = -0.3;
+        }
+        assert_eq!(validate_model(&model), Ok(()));
+        assert!(
+            (compute_quantities("test", &model, None).total_gross_floor_area_m2 - 76.0).abs()
+                < 1e-8
+        );
+    }
+
+    #[test]
     fn v02_summary_query_filters_inspect_and_dependents() {
         let engine = BimEngine::in_memory();
         engine
@@ -982,6 +1086,7 @@ mod tests {
         assert!(deps_storey2.contains("open:1"));
         assert!(deps_storey2.contains("roof:1"));
         assert!(deps_storey2.contains("shaft:1"));
+        assert!(deps_storey2.contains("slab:1")); // affected through shaft:1
 
         // dependent_entity_ids when shaft:1 changes -> includes slab:1 on intersected storey:1
         let deps_shaft = dependent_entity_ids(&snap, ["shaft:1"]);
@@ -1521,6 +1626,15 @@ mod tests {
         assert_eq!(clashes[0].entity_b, "beam:1");
         assert!(clashes[0].penetration_m > 0.04);
 
+        // The same round profile passing through a sleeve as a conduit
+        // must clear the wall even away from the wall midpoint.
+        let mut round = engine.get_snapshot("mep").unwrap();
+        if let Entity::MepSegment(seg) = Arc::make_mut(round.entities.get_mut("seg:1").unwrap()) {
+            seg.kind = MepSegmentKind::Conduit;
+        }
+        let reports = crate::clash::detect_clashes(&round, 0.0);
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0].entity_b, "beam:1");
         let trace = engine.trace_mep_system("mep", "sys:cw").unwrap();
         assert!(trace.is_connected);
         assert_eq!(trace.component_count, 1);
@@ -1544,6 +1658,19 @@ mod tests {
 
         // Dependent entity IDs for node:2 -> seg:1, seg:2, fi:valve1
         let snap = engine.get_snapshot("mep").unwrap();
+        let report = coordination_report(&snap, None).unwrap();
+        let water = &report.systems[0];
+        assert_eq!(report.structural_ids, ["beam:1"]);
+        assert_eq!(water.equipment_ids, ["fi:pump1", "fi:valve1"]);
+        assert_eq!(water.source_instance_id.as_deref(), Some("fi:pump1"));
+        assert_eq!(water.connected_components, trace.connected_components);
+        assert_eq!(water.runs[0].name, "DN50");
+        assert_eq!(water.runs[0].count, 2);
+        assert_eq!(water.runs[0].length_m, trace.total_length_m);
+        assert!(water.open_end_ids.is_empty());
+        let ends = dependent_entity_ids(&snap, ["seg:1"]);
+        assert!(ends.contains("node:1") && ends.contains("node:2"));
+        assert!(!ends.contains("seg:2"));
         let deps = dependent_entity_ids(&snap, ["node:2"]);
         assert!(deps.contains("seg:1"));
         assert!(deps.contains("seg:2"));
@@ -1814,6 +1941,18 @@ mod tests {
 
         // dependent_entity_ids on wall:1 includes grp:1 and cov:1
         let snap = engine.get_snapshot("v05").unwrap();
+        assert_eq!(
+            coordination_report(&snap, Some("ph:1"))
+                .unwrap()
+                .structural_ids,
+            ["slab:1"]
+        );
+        assert_eq!(
+            coordination_report(&snap, Some("ph:2"))
+                .unwrap()
+                .structural_ids,
+            ["rebar:1", "slab:1"]
+        );
         let deps = dependent_entity_ids(&snap, ["wall:1"]);
         assert!(deps.contains("grp:1"));
         assert!(deps.contains("cov:1"));

@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bimbo_engine::{
-    BimEngine, ClashReport, CommitMetadata, CommitResult, DocumentSummary, DocumentSummaryView,
-    EngineError, EntityQuery, InspectOptions, InspectResult, MepSystemTrace, QuantityReport,
-    QueryResult, RejectCode,
+    coordination_report, BimEngine, ClashReport, CommitMetadata, CommitResult, CoordinationReport,
+    DocumentSummary, DocumentSummaryView, EngineError, EntityQuery, InspectOptions, InspectResult,
+    MepSystemTrace, QuantityReport, QueryResult, RejectCode,
 };
 use bimbo_intents::{
     check_model, compile_intent, intent_json_schema, CompiledIntent, Diagnostic, IdGenerator,
@@ -303,6 +303,11 @@ pub trait McpBackend: Send {
         doc_id: &str,
         as_of_phase_id: Option<&str>,
     ) -> Result<QuantityReport, BackendError>;
+    fn coordination(
+        &self,
+        doc_id: &str,
+        as_of_phase_id: Option<&str>,
+    ) -> Result<CoordinationReport, BackendError>;
     fn render_storey_svg(
         &self,
         doc_id: &str,
@@ -484,6 +489,15 @@ impl McpBackend for LocalBackend {
         as_of_phase_id: Option<&str>,
     ) -> Result<QuantityReport, BackendError> {
         Ok(self.engine.compute_quantities(doc_id, as_of_phase_id)?)
+    }
+
+    fn coordination(
+        &self,
+        doc_id: &str,
+        as_of_phase_id: Option<&str>,
+    ) -> Result<CoordinationReport, BackendError> {
+        let snapshot = self.engine.get_snapshot(doc_id)?;
+        Ok(coordination_report(&snapshot, as_of_phase_id)?)
     }
 
     fn render_storey_svg(
@@ -785,6 +799,20 @@ impl McpBackend for HttpBackend {
         let req = self.agent.get(&self.url(&path));
         let resp = match as_of_phase_id {
             Some(pid) => req.query("asOfPhaseId", pid).call(),
+            None => req.call(),
+        };
+        Self::parse_response_json(resp)
+    }
+
+    fn coordination(
+        &self,
+        doc_id: &str,
+        as_of_phase_id: Option<&str>,
+    ) -> Result<CoordinationReport, BackendError> {
+        let path = format!("/api/v1/docs/{}/coordination", encode_path_segment(doc_id));
+        let req = self.agent.get(&self.url(&path));
+        let resp = match as_of_phase_id {
+            Some(pid) => req.query("phaseId", pid).call(),
             None => req.call(),
         };
         Self::parse_response_json(resp)

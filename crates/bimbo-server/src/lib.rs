@@ -130,6 +130,14 @@ pub fn build_router_with_viewer(state: ServerState, viewer_dir: Option<PathBuf>)
             get(routes::get_render_plan_binary),
         )
         .route(
+            "/api/v1/docs/{doc_id}/render-plan-diff.bin",
+            get(routes::get_render_plan_diff_binary),
+        )
+        .route(
+            "/api/docs/{doc_id}/render-plan-diff.bin",
+            get(routes::get_render_plan_diff_binary),
+        )
+        .route(
             "/api/v1/docs/{doc_id}/storeys/{storey_id}/svg",
             get(routes::get_storey_svg),
         )
@@ -156,6 +164,14 @@ pub fn build_router_with_viewer(state: ServerState, viewer_dir: Option<PathBuf>)
             get(routes::get_quantities),
         )
         .route("/api/docs/{doc_id}/quantities", get(routes::get_quantities))
+        .route(
+            "/api/v1/docs/{doc_id}/coordination",
+            get(routes::get_coordination),
+        )
+        .route(
+            "/api/docs/{doc_id}/coordination",
+            get(routes::get_coordination),
+        )
         .route("/api/v1/docs/{doc_id}/export.glb", get(routes::export_glb))
         .route("/api/docs/{doc_id}/export.glb", get(routes::export_glb))
         .route("/api/v1/docs/{doc_id}/export.ifc", get(routes::export_ifc))
@@ -565,7 +581,11 @@ mod tests {
         assert_eq!(cs_json["type"], "changeSet");
         assert_eq!(cs_json["docId"], "doc-1");
         assert_eq!(cs_json["changeSet"]["revision"], 1);
-        assert!(cs_json["invalidatedIds"].is_array());
+        assert!(cs_json["invalidatedIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == wall_id.as_str()));
 
         // Stale baseRevision -> 409
         let stale = http_request(
@@ -1313,6 +1333,7 @@ mod tests {
         assert_eq!(clashes_resp.status, 200, "body: {}", clashes_resp.body);
         let clashes_json: Value = serde_json::from_str(&clashes_resp.body).unwrap();
         assert_eq!(clashes_json["total"], 1);
+        assert_eq!(clashes_json["revision"], q_json["revision"]);
         assert_eq!(clashes_json["clashes"][0]["kind"], "mepStructural");
 
         let trace_resp = http_request(
@@ -1327,6 +1348,31 @@ mod tests {
         assert_eq!(trace_json["isConnected"], true);
         assert_eq!(trace_json["nodeCount"], 3);
         assert_eq!(trace_json["segmentCount"], 2);
+
+        let response = http_request(addr, "GET", "/api/v1/docs/mep-http/coordination", None).await;
+        assert_eq!(response.status, 200);
+        let report: Value = serde_json::from_str(&response.body).unwrap();
+        assert_eq!(report["revision"], 1);
+        assert_eq!(report["systems"][0]["id"], sys_id);
+        assert_eq!(report["systems"][0]["domain"], "coldWater");
+        assert_eq!(
+            report["systems"][0]["connectedComponents"],
+            trace_json["connectedComponents"]
+        );
+        assert_eq!(report["systems"][0]["lengthM"], trace_json["totalLengthM"]);
+        assert_eq!(report["systems"][0]["runs"][0]["count"], 2);
+        assert_eq!(
+            report["structuralIds"][0],
+            commit_json["compiled"]["refMap"]["$beam"]
+        );
+        let response = http_request(
+            addr,
+            "GET",
+            "/api/v1/docs/mep-http/coordination?phaseId=missing",
+            None,
+        )
+        .await;
+        assert_eq!(response.status, 400);
 
         let _ = shutdown.send(());
     }
@@ -1369,6 +1415,7 @@ mod tests {
                                 "typeId": "$at",
                                 "name": "Floor 1",
                                 "kind": "floor",
+                                "structural": true,
                                 "geometry": { "kind": "polygon", "outer": [[0.0, 0.0], [5.0, 0.0], [5.0, 4.0], [0.0, 4.0]], "holes": [] },
                                 "elevationOffset": 0.0,
                                 "meta": { "phase": { "createdPhaseId": "$ph1" } }
@@ -1424,6 +1471,22 @@ mod tests {
         let qty2_json: Value = serde_json::from_str(&qty2.body).unwrap();
         assert!((qty2_json["totalGrossFloorAreaM2"].as_f64().unwrap() - 20.0).abs() < 1e-6);
         assert!(qty2_json["rebarMassKg"].as_f64().unwrap() > 5.0);
+
+        for (phase_id, expected_count) in [(&ph1_id, 1), (&ph2_id, 2)] {
+            let response = http_request(
+                addr,
+                "GET",
+                &format!("/api/v1/docs/v05-http/coordination?phaseId={phase_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(response.status, 200);
+            let report: Value = serde_json::from_str(&response.body).unwrap();
+            assert_eq!(
+                report["structuralIds"].as_array().unwrap().len(),
+                expected_count
+            );
+        }
 
         // render-plan with includeRebar=true vs false
         let rp_no_rebar =
@@ -1562,6 +1625,11 @@ mod tests {
         )
         .await;
         assert_eq!(commit.status, 200, "body: {}", commit.body);
+        let commit_json: Value = serde_json::from_str(&commit.body).unwrap();
+        let wall_id = commit_json["compiled"]["refMap"]["$w"]
+            .as_str()
+            .unwrap()
+            .to_owned();
 
         let bin_resp =
             http_request_bytes(addr, "GET", "/api/v1/docs/bin-http/render-plan.bin").await;
@@ -1582,6 +1650,179 @@ mod tests {
             http_request_bytes(addr, "GET", "/api/docs/bin-http/render-plan.bin").await;
         assert_eq!(alias_resp.status, 200);
         assert!(alias_resp.body.starts_with(b"BMBP"));
+
+        // Update the wall in revision 2 and fetch an incremental diff since revision 1.
+        let update = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/commit/intent",
+            Some(&json!({
+                "requestId": "req-bin-update",
+                "baseRevision": 1,
+                "intent": {
+                    "type": "updateWall",
+                    "id": wall_id,
+                    "start": [0.0, 1.0],
+                    "end": [5.0, 1.0]
+                }
+            })),
+        )
+        .await;
+        assert_eq!(update.status, 200, "body: {}", update.body);
+
+        let diff_resp = http_request_bytes(
+            addr,
+            "GET",
+            "/api/v1/docs/bin-http/render-plan-diff.bin?sinceRevision=1",
+        )
+        .await;
+        assert_eq!(diff_resp.status, 200, "status body: {:?}", diff_resp.body);
+        let diff =
+            bimbo_render_plan::decode_render_plan_binary_with_metadata(&diff_resp.body).unwrap();
+        assert_eq!(diff.plan.revision, 2);
+        assert_eq!(diff.metadata.base_revision, Some(1));
+        assert!(diff.metadata.affected_entity_ids.contains(&wall_id));
+        assert_eq!(diff.plan.world_aabb, None);
+        assert_eq!(diff.plan.meshes.len(), 1);
+        assert_eq!(diff.plan.meshes[0].entity_id, wall_id);
+
+        // Deletion is represented by affected-id metadata plus omission from replacement meshes.
+        let delete = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/commit/intent",
+            Some(&json!({
+                "requestId": "req-bin-delete",
+                "baseRevision": 2,
+                "intent": { "type": "deleteEntity", "id": wall_id, "cascade": true }
+            })),
+        )
+        .await;
+        assert_eq!(delete.status, 200, "body: {}", delete.body);
+
+        let delete_diff_resp = http_request_bytes(
+            addr,
+            "GET",
+            "/api/v1/docs/bin-http/render-plan-diff.bin?sinceRevision=2",
+        )
+        .await;
+        assert_eq!(delete_diff_resp.status, 200);
+        let delete_diff =
+            bimbo_render_plan::decode_render_plan_binary_with_metadata(&delete_diff_resp.body)
+                .unwrap();
+        assert_eq!(delete_diff.plan.revision, 3);
+        assert_eq!(delete_diff.metadata.base_revision, Some(2));
+        assert!(delete_diff.metadata.affected_entity_ids.contains(&wall_id));
+        assert!(!delete_diff
+            .plan
+            .meshes
+            .iter()
+            .any(|mesh| mesh.entity_id == wall_id));
+
+        // Undo is just another append-only revision and therefore uses the same diff contract.
+        let undo = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/undo",
+            Some(&json!({ "requestId": "req-bin-undo", "baseRevision": 3 })),
+        )
+        .await;
+        assert_eq!(undo.status, 200, "body: {}", undo.body);
+        let undo_diff_resp = http_request_bytes(
+            addr,
+            "GET",
+            "/api/v1/docs/bin-http/render-plan-diff.bin?sinceRevision=3",
+        )
+        .await;
+        assert_eq!(undo_diff_resp.status, 200);
+        let undo_diff =
+            bimbo_render_plan::decode_render_plan_binary_with_metadata(&undo_diff_resp.body)
+                .unwrap();
+        assert_eq!(undo_diff.plan.revision, 4);
+        assert!(undo_diff.metadata.affected_entity_ids.contains(&wall_id));
+        assert!(undo_diff
+            .plan
+            .meshes
+            .iter()
+            .any(|mesh| mesh.entity_id == wall_id));
+
+        // Opening deletion must invalidate its host wall even though only the pre-delete
+        // reconstructed state still contains the opening's host reference.
+        let create_opening = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/commit/intent",
+            Some(&json!({
+                "requestId": "req-bin-opening",
+                "baseRevision": 4,
+                "intent": {
+                    "type": "createOpening",
+                    "wallId": wall_id,
+                    "name": "Door",
+                    "kind": "door",
+                    "offsetAlongAxis": 1.0,
+                    "sillHeight": 0.0,
+                    "width": 0.9,
+                    "height": 2.1
+                }
+            })),
+        )
+        .await;
+        assert_eq!(create_opening.status, 200, "body: {}", create_opening.body);
+        let create_opening_json: Value = serde_json::from_str(&create_opening.body).unwrap();
+        let opening_id = create_opening_json["compiled"]["createdIds"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let delete_opening = http_request(
+            addr,
+            "POST",
+            "/api/v1/docs/bin-http/commit/intent",
+            Some(&json!({
+                "requestId": "req-bin-opening-delete",
+                "baseRevision": 5,
+                "intent": { "type": "deleteEntity", "id": opening_id, "cascade": true }
+            })),
+        )
+        .await;
+        assert_eq!(delete_opening.status, 200, "body: {}", delete_opening.body);
+        let opening_diff_resp = http_request_bytes(
+            addr,
+            "GET",
+            "/api/v1/docs/bin-http/render-plan-diff.bin?sinceRevision=5",
+        )
+        .await;
+        assert_eq!(opening_diff_resp.status, 200);
+        let opening_diff =
+            bimbo_render_plan::decode_render_plan_binary_with_metadata(&opening_diff_resp.body)
+                .unwrap();
+        assert_eq!(opening_diff.plan.revision, 6);
+        assert!(opening_diff
+            .metadata
+            .affected_entity_ids
+            .contains(&opening_id));
+        assert!(opening_diff.metadata.affected_entity_ids.contains(&wall_id));
+        assert!(opening_diff
+            .plan
+            .meshes
+            .iter()
+            .any(|mesh| mesh.entity_id == wall_id));
+        assert!(!opening_diff
+            .plan
+            .meshes
+            .iter()
+            .any(|mesh| mesh.entity_id == opening_id));
+
+        let missing_since =
+            http_request_bytes(addr, "GET", "/api/v1/docs/bin-http/render-plan-diff.bin").await;
+        assert_eq!(missing_since.status, 400);
+        let future_since = http_request_bytes(
+            addr,
+            "GET",
+            "/api/v1/docs/bin-http/render-plan-diff.bin?sinceRevision=99",
+        )
+        .await;
+        assert_eq!(future_since.status, 409);
 
         let _ = shutdown.send(());
     }

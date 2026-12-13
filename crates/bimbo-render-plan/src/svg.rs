@@ -1,17 +1,22 @@
 use std::fmt::Write as _;
 
 use bimbo_schema::{
-    dist2, polygon_area, transform_point3, transform_point3_by_placement3, Aabb2, BimboModel,
-    ColumnEntity, CoveringEntity, CoveringSurface, CurtainWallEntity, Entity, EntityType,
-    FamilyInstanceEntity, FootingEntity, FootingGeometry, GridAxisEntity, HostPlacement,
-    MassEntity, MassForm, MepNodeEntity, MepNodeKind, MepSegmentEntity, MepSegmentKind,
-    MepSystemEntity, ModelIndex, OpeningEntity, OpeningKind, OpeningPlacement, Placement2, Point2,
-    Polygon2, RailingEntity, RailingSource, RampEntity, RampPart, ShaftEntity, SiteElementEntity,
-    SiteGeometry, SlabEntity, SpaceEntity, StairEntity, StairPart, StoreyEntity, StoreyKind,
-    TerrainEntity, WallEntity, WallSide, EPS,
+    dist2, point_in_polygon, polygon_area, ring_signed_area, transform_point2, transform_point3,
+    transform_point3_by_placement3, Aabb2, BimboModel, ColumnEntity, ComponentCategory,
+    CoveringEntity, CoveringSurface, CurtainWallEntity, Entity, EntityType, FamilyInstanceEntity,
+    FootingEntity, FootingGeometry, GridAxisEntity, MassEntity, MassForm, MepNodeEntity,
+    MepNodeKind, MepSegmentEntity, MepSegmentKind, MepSystemEntity, ModelIndex, OpeningEntity,
+    OpeningKind, OpeningOperation, OpeningPlacement, Placement2, Point2, Polygon2, RailingEntity,
+    RailingSource, RampEntity, RampPart, ShaftEntity, SiteElementEntity, SiteGeometry, SlabEntity,
+    SpaceEntity, StairEntity, StairPart, StoreyEntity, StoreyKind, TerrainEntity, WallEntity,
+    WallSide, EPS,
 };
 
-use crate::mesh::space_function_color;
+use crate::mesh::{
+    mep_node_storey_matches, mep_segment_storey_matches, polygon_in_storey, space_function_color,
+    storey_matches, world_xy_to_storey_local,
+};
+use crate::poly2d::triangulate_polygon;
 use crate::types::{RenderError, SvgOptions};
 
 struct SvgViewport {
@@ -90,7 +95,29 @@ pub fn render_storey_svg(
     storey_id: &str,
     opts: &SvgOptions,
 ) -> Result<String, RenderError> {
+    draw_plan(model, storey_id, opts, None, false)
+}
+
+/// Interactive drawing with optional phase, coloured wall layers, furniture
+/// footprints and dimension strings. No view state is persisted in the model.
+pub fn render_working_plan(
+    model: &BimboModel,
+    storey_id: &str,
+    opts: &SvgOptions,
+    phase: Option<&str>,
+) -> Result<String, RenderError> {
+    draw_plan(model, storey_id, opts, phase, true)
+}
+
+fn draw_plan(
+    model: &BimboModel,
+    storey_id: &str,
+    opts: &SvgOptions,
+    phase: Option<&str>,
+    detailed: bool,
+) -> Result<String, RenderError> {
     let index = ModelIndex::build(model);
+    let visible = |e: &Entity| phase.is_none_or(|p| index.entity_visible_in_phase(e, p));
     let Some(Entity::Storey(storey)) = index.get(storey_id) else {
         return Err(RenderError::StoreyNotFound(storey_id.to_owned()));
     };
@@ -109,6 +136,9 @@ pub fn render_storey_svg(
     let mut masses: Vec<&MassEntity> = Vec::new();
 
     for child in index.children_of(storey.id.as_str()) {
+        if !visible(child) {
+            continue;
+        }
         match child {
             Entity::Slab(s) => slabs.push(s),
             Entity::Wall(w) => walls.push(w),
@@ -131,7 +161,7 @@ pub fn render_storey_svg(
             .entities_of_type(EntityType::Terrain)
             .iter()
             .filter_map(|e| match e {
-                Entity::Terrain(t) => Some(t),
+                Entity::Terrain(t) if visible(e) => Some(t),
                 _ => None,
             })
             .collect()
@@ -143,7 +173,7 @@ pub fn render_storey_svg(
             .entities_of_type(EntityType::SiteElement)
             .iter()
             .filter_map(|e| match e {
-                Entity::SiteElement(se) => Some(se),
+                Entity::SiteElement(se) if visible(e) => Some(se),
                 _ => None,
             })
             .collect()
@@ -151,47 +181,51 @@ pub fn render_storey_svg(
         Vec::new()
     };
 
-    let shafts: Vec<&ShaftEntity> = index
+    let storey_wp = index
+        .world_placement_of_storey(storey_id)
+        .unwrap_or_default();
+    let filter = std::collections::BTreeSet::from([storey_id]);
+    let shafts: Vec<_> = index
         .shafts_intersecting_storey(storey_id)
         .into_iter()
         .filter_map(|e| match e {
-            Entity::Shaft(s) => Some(s),
+            Entity::Shaft(s) if visible(e) => Some((
+                s,
+                polygon_in_storey(
+                    s.geometry.to_polygon(0.02),
+                    &index.world_placement_of_frame(&s.id),
+                    &storey_wp,
+                ),
+            )),
             _ => None,
         })
         .collect();
 
-    let grid_axes: Vec<&GridAxisEntity> = storey
-        .parent
-        .as_deref()
-        .map(|parent_id| {
-            let mut list: Vec<&GridAxisEntity> = index
-                .children_of(parent_id)
-                .iter()
-                .filter_map(|e| match e {
-                    Entity::GridAxis(g) => Some(g),
-                    _ => None,
-                })
-                .collect();
-            if let Some(Entity::Section(sec)) = index.get(parent_id) {
-                if let Some(ref bldg_id) = sec.parent {
-                    list.extend(index.children_of(bldg_id).iter().filter_map(|e| match e {
-                        Entity::GridAxis(g) => Some(g),
-                        _ => None,
-                    }));
+    let mut grid_axes = Vec::new();
+    if opts.show_grid {
+        for parent in [index.section_of(storey_id), index.building_of(storey_id)]
+            .into_iter()
+            .flatten()
+        {
+            let frame = index.world_placement_of_frame(parent);
+            for child in index.children_of(parent) {
+                if !visible(child) {
+                    continue;
+                }
+                if let Entity::GridAxis(axis) = child {
+                    let points = axis
+                        .curve
+                        .sample_polyline(0.02)
+                        .into_iter()
+                        .map(|p| world_xy_to_storey_local(transform_point2(p, &frame), &storey_wp))
+                        .collect::<Vec<_>>();
+                    grid_axes.push((axis, points));
                 }
             }
-            list
-        })
-        .unwrap_or_default();
-
-    let storey_wp = index
-        .world_placement_of_storey(storey.id.as_str())
-        .unwrap_or_default();
-    let storey_z0 = storey_wp.position[2] - 0.1;
-    let storey_z1 = storey_wp.position[2] + storey.height + 0.1;
+        }
+    }
 
     let mut mep_segments: Vec<(&MepSegmentEntity, &MepSystemEntity, Vec<Point2>)> = Vec::new();
-    let mut visible_seg_ids = std::collections::BTreeSet::new();
     for seg_ent in index.entities_of_type(EntityType::MepSegment) {
         let Entity::MepSegment(seg) = seg_ent else {
             continue;
@@ -202,16 +236,10 @@ pub fn render_storey_svg(
         let Some(Entity::MepSystem(sys)) = index.get(sys_id) else {
             continue;
         };
-        let node_tagged = [&seg.start_node_id, &seg.end_node_id].iter().any(|nid| {
-            matches!(
-                index.get(nid),
-                Some(Entity::MepNode(n)) if n.storey_id.as_deref() == Some(storey_id)
-            )
-        });
-        let z_overlaps = index
-            .world_aabb(&seg.id)
-            .is_some_and(|b| b.max[2] >= storey_z0 && b.min[2] <= storey_z1);
-        if !node_tagged && !z_overlaps {
+        if !visible(seg_ent)
+            || index.get(sys_id).is_none_or(|sys| !visible(sys))
+            || !mep_segment_storey_matches(&index, seg, Some(&filter))
+        {
             continue;
         }
         let Some(curve) = index.mep_segment_curve3(&seg.id) else {
@@ -227,7 +255,6 @@ pub fn render_storey_svg(
             })
             .collect();
         if pts_local.len() >= 2 {
-            visible_seg_ids.insert(seg.id.as_str());
             mep_segments.push((seg, sys, pts_local));
         }
     }
@@ -244,24 +271,24 @@ pub fn render_storey_svg(
             continue;
         };
         let sys_frame = index.mep_system_frame(sys_id);
-        let wp = transform_point3(node.position, &sys_frame);
-        let visible = node.storey_id.as_deref() == Some(storey_id)
-            || (node.storey_id.is_none() && wp[2] >= storey_z0 && wp[2] <= storey_z1);
-        if !visible {
+        if !visible(node_ent)
+            || index.get(sys_id).is_none_or(|sys| !visible(sys))
+            || !mep_node_storey_matches(&index, node, Some(&filter))
+        {
             continue;
         }
+        let wp = transform_point3(node.position, &sys_frame);
         let local_xy = world_xy_to_storey_local([wp[0], wp[1]], &storey_wp);
         mep_nodes.push((node, sys, local_xy));
     }
 
     for fi_ent in index.entities_of_type(EntityType::FamilyInstance) {
         if let Entity::FamilyInstance(fi) = fi_ent {
-            if fi.parent.as_deref() != Some(storey_id) {
-                if let HostPlacement::Inline { segment_id, .. } = &fi.placement {
-                    if visible_seg_ids.contains(segment_id.as_str()) {
-                        family_instances.push(fi);
-                    }
-                }
+            if visible(fi_ent)
+                && fi.parent.as_deref() != Some(storey_id)
+                && storey_matches(&index, &fi.id, Some(&filter))
+            {
+                family_instances.push(fi);
             }
         }
     }
@@ -325,7 +352,19 @@ pub fn render_storey_svg(
             MassForm::Freeform { .. } => {}
         }
     }
-    let vp = SvgViewport::from_bounds(bounds, opts);
+    let mut vp = SvgViewport::from_bounds(bounds, opts);
+    if detailed {
+        // Reserve sheet space in pixels even for very large buildings.
+        let w = vp.width_px;
+        let h = vp.height_px;
+        let dx = bounds.max[0] - bounds.min[0];
+        let dy = bounds.max[1] - bounds.min[1];
+        vp.scale = ((w - 125.).max(1.) / dx.max(1.)).min((h - 155.).max(1.) / dy.max(1.));
+        vp.world_min_x = bounds.min[0];
+        vp.world_max_y = bounds.max[1];
+        vp.offset_x = (w - dx * vp.scale) * 0.5 - 12.;
+        vp.offset_y = (h - dy * vp.scale) * 0.5 + 26.;
+    }
 
     let mut svg = String::with_capacity(8192);
     let _ = writeln!(
@@ -342,11 +381,12 @@ pub fn render_storey_svg(
         h = vp.height_px as u32,
     );
 
+    let site_polygon = |poly| polygon_in_storey(poly, &Placement2::default(), &storey_wp);
     // 0. Site Terrain & SiteElements (Ground storey background context)
     if !terrains.is_empty() || !site_elements.is_empty() {
         let _ = writeln!(svg, r#"  <g id="site">"#);
         for terr in &terrains {
-            let poly = terr.surface.boundary.to_polygon(0.05);
+            let poly = site_polygon(terr.surface.boundary.to_polygon(0.05));
             let d = polygon_svg_path(&poly, &vp);
             if !d.is_empty() {
                 let _ = writeln!(
@@ -356,7 +396,7 @@ pub fn render_storey_svg(
                 );
             }
             for exc in &terr.excavations {
-                let ed = polygon_svg_path(&exc.geometry.to_polygon(0.05), &vp);
+                let ed = polygon_svg_path(&site_polygon(exc.geometry.to_polygon(0.05)), &vp);
                 if !ed.is_empty() {
                     let _ = writeln!(
                         svg,
@@ -368,7 +408,7 @@ pub fn render_storey_svg(
         for se in &site_elements {
             match &se.geometry {
                 SiteGeometry::Area { region } => {
-                    let d = polygon_svg_path(&region.to_polygon(0.05), &vp);
+                    let d = polygon_svg_path(&site_polygon(region.to_polygon(0.05)), &vp);
                     if !d.is_empty() {
                         let _ = writeln!(
                             svg,
@@ -380,7 +420,11 @@ pub fn render_storey_svg(
                 SiteGeometry::Corridor { path, width } => {
                     let sw = (width * vp.scale).max(2.0);
                     for c in path {
-                        let d = polyline_svg_path(&c.sample_polyline(0.05), &vp);
+                        let mut pts = c.sample_polyline(0.05);
+                        for point in &mut pts {
+                            *point = world_xy_to_storey_local(*point, &storey_wp);
+                        }
+                        let d = polyline_svg_path(&pts, &vp);
                         if !d.is_empty() {
                             let _ = writeln!(
                                 svg,
@@ -398,8 +442,8 @@ pub fn render_storey_svg(
     // 1. Grid axes (line & arc)
     if opts.show_grid && !grid_axes.is_empty() {
         let _ = writeln!(svg, r#"  <g id="grid">"#);
-        for axis in &grid_axes {
-            render_grid_axis(&mut svg, axis, &vp, opts.show_labels);
+        for (axis, pts) in &grid_axes {
+            render_grid_axis(&mut svg, axis, pts, &vp, opts.show_labels);
         }
         let _ = writeln!(svg, "  </g>");
     }
@@ -425,10 +469,24 @@ pub fn render_storey_svg(
     }
 
     // 3. Spaces
+    let mut space_labels = String::new();
     if opts.show_spaces && !spaces.is_empty() {
         let _ = writeln!(svg, r#"  <g id="spaces">"#);
+        // Sort once for local lookup when positioning labels around service ports.
+        let mut symbols: Vec<_> = mep_nodes
+            .iter()
+            .map(|(_, _, point)| vp.project(*point))
+            .collect();
+        symbols.sort_by(|a, b| a[0].total_cmp(&b[0]));
         for space in &spaces {
-            render_space(&mut svg, &index, space, &vp, opts.show_labels);
+            render_space(
+                &mut svg,
+                &index,
+                space,
+                &vp,
+                opts.show_labels.then_some(&mut space_labels),
+                &symbols,
+            );
         }
         let _ = writeln!(svg, "  </g>");
     }
@@ -436,8 +494,8 @@ pub fn render_storey_svg(
     // 4. Shafts (outline + crossed X)
     if !shafts.is_empty() {
         let _ = writeln!(svg, r#"  <g id="shafts">"#);
-        for shaft in &shafts {
-            render_shaft(&mut svg, shaft, &vp, opts.show_labels);
+        for (shaft, poly) in &shafts {
+            render_shaft(&mut svg, shaft, poly, &vp, opts.show_labels);
         }
         let _ = writeln!(svg, "  </g>");
     }
@@ -467,6 +525,9 @@ pub fn render_storey_svg(
                     r##"    <polygon data-entity-id="{id}" points="{pts}" fill="#2C3038" stroke="#111827" stroke-width="0.8"/>"##,
                     id = escape_xml(&wall.id),
                 );
+            }
+            if detailed {
+                layer_bands(&mut svg, &index, wall, &vp);
             }
             if opts.show_labels {
                 if let Some(ref mark) = wall.meta.mark {
@@ -520,7 +581,7 @@ pub fn render_storey_svg(
             .openings_of(wall.id.as_str())
             .into_iter()
             .filter_map(|e| match e {
-                Entity::Opening(o) => Some(o),
+                Entity::Opening(o) if visible(e) => Some(o),
                 _ => None,
             })
             .collect();
@@ -533,11 +594,23 @@ pub fn render_storey_svg(
         }
         let thickness = wall_thickness(&index, wall);
         for opening in openings {
-            render_wall_opening(&mut svg, wall, thickness, opening, &vp, opts.show_labels);
+            let sliding = matches!(opening.type_id.as_ref().and_then(|id| index.get(id)), Some(Entity::OpeningType(t)) if t.operation == OpeningOperation::Sliding);
+            render_wall_opening(
+                &mut svg,
+                wall,
+                thickness,
+                opening,
+                &vp,
+                opts.show_labels,
+                sliding,
+            );
         }
     }
     for slab in &slabs {
         for op_ent in index.openings_of(slab.id.as_str()) {
+            if !visible(op_ent) {
+                continue;
+            }
             let Entity::Opening(op) = op_ent else {
                 continue;
             };
@@ -562,60 +635,24 @@ pub fn render_storey_svg(
         let _ = writeln!(svg, "  </g>");
     }
 
-    // 9a. MEP Single-Line Graph (pipes, ducts, trays, cables, nodes)
-    if !mep_segments.is_empty() || !mep_nodes.is_empty() {
-        let _ = writeln!(svg, r#"  <g id="mep">"#);
-        for (seg, sys, pts) in &mep_segments {
-            let d = polyline_svg_path(pts, &vp);
-            if d.is_empty() {
-                continue;
-            }
-            let dash = if matches!(seg.kind, MepSegmentKind::Cable | MepSegmentKind::Wire)
-                || seg.hosted_in_carrier_id.is_some()
-            {
-                r#" stroke-dasharray="4,3""#
-            } else {
-                ""
-            };
-            let _ = writeln!(
-                svg,
-                r#"    <path data-entity-id="{id}" d="{d}" fill="none" stroke="{color}" stroke-width="2.5" stroke-linecap="round"{dash}/>"#,
-                id = escape_xml(&seg.id),
-                color = escape_xml(&sys.color),
-            );
-        }
-        for (node, sys, pt) in &mep_nodes {
-            let [sx, sy] = vp.project(*pt);
-            let r = match node.kind {
-                MepNodeKind::Port
-                | MepNodeKind::Tee
-                | MepNodeKind::Cross
-                | MepNodeKind::RiserAnchor => 4.0,
-                _ => 3.0,
-            };
-            let _ = writeln!(
-                svg,
-                r##"    <circle data-entity-id="{id}" cx="{sx:.2}" cy="{sy:.2}" r="{r:.1}" fill="{color}" stroke="#FFFFFF" stroke-width="1"/>"##,
-                id = escape_xml(&node.id),
-                color = escape_xml(&sys.color),
-            );
-        }
-        let _ = writeln!(svg, "  </g>");
-    }
-
-    // 9b. FamilyInstances (furniture, MEP terminals/equipment, wall/surface hosted)
+    // 9a. FamilyInstances (furniture, MEP terminals/equipment, wall/surface hosted)
     if !family_instances.is_empty() {
         let _ = writeln!(svg, r#"  <g id="family-instances">"#);
-        let storey_wp = index
-            .world_placement_of_storey(storey.id.as_str())
-            .unwrap_or_default();
         for fi in &family_instances {
-            render_family_instance(&mut svg, &index, fi, &storey_wp, &vp, opts.show_labels);
+            render_family_instance(
+                &mut svg,
+                &index,
+                fi,
+                &storey_wp,
+                &vp,
+                opts.show_labels,
+                detailed,
+            );
         }
         let _ = writeln!(svg, "  </g>");
     }
 
-    // 9c. Coverings & Storey Masses
+    // 9b. Coverings & Storey Masses
     if !coverings.is_empty() {
         let _ = writeln!(svg, r#"  <g id="coverings">"#);
         for cov in &coverings {
@@ -676,12 +713,139 @@ pub fn render_storey_svg(
         let _ = writeln!(svg, "  </g>");
     }
 
+    // Draw service lines over furniture and finishes, with a white casing
+    // for legibility across walls and network crossings.
+    if !mep_segments.is_empty() || !mep_nodes.is_empty() {
+        let _ = writeln!(
+            svg,
+            r#"  <g id="mep" stroke-linecap="round" stroke-linejoin="round">"#
+        );
+        for (seg, sys, pts) in &mep_segments {
+            render_mep_segment(&mut svg, seg, sys, pts, &vp);
+        }
+        for (node, sys, pt) in &mep_nodes {
+            render_mep_node(
+                &mut svg,
+                node,
+                sys,
+                vp.project(*pt),
+                index.incident_segments(&node.id).len(),
+            );
+        }
+        let _ = writeln!(svg, "  </g>");
+    }
+    if !space_labels.is_empty() {
+        let _ = writeln!(
+            svg,
+            r##"  <g id="space-labels" font-family="sans-serif" text-anchor="middle" paint-order="stroke" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="round">"##
+        );
+        svg.push_str(&space_labels);
+        let _ = writeln!(svg, "  </g>");
+    }
+
+    if detailed {
+        dimensions(&mut svg, &index, &walls, &grid_axes, bounds, &vp);
+    }
     // 10. Title bar & scale bar
     render_title_bar(&mut svg, storey, model.revision, vp.width_px);
     render_scale_bar(&mut svg, &vp);
 
     svg.push_str("</svg>");
     Ok(svg)
+}
+
+fn render_mep_segment(
+    svg: &mut String,
+    seg: &MepSegmentEntity,
+    sys: &MepSystemEntity,
+    pts: &[Point2],
+    vp: &SvgViewport,
+) {
+    let Some(&first) = pts.first() else {
+        return;
+    };
+    let color = escape_xml(&sys.color);
+    let _ = writeln!(
+        svg,
+        r#"    <g data-entity-id="{}" data-system-id="{}" fill="none"><title>{} · {}</title>"#,
+        escape_xml(&seg.id),
+        escape_xml(&sys.id),
+        escape_xml(&sys.name),
+        escape_xml(&seg.name)
+    );
+    if pts.iter().all(|&point| dist2(point, first) <= EPS) {
+        // A projected vertical riser is a point. It still needs a visible,
+        // selectable symbol on intermediate storeys with no node.
+        let [x, y] = vp.project(first);
+        let _ = writeln!(
+            svg,
+            r##"      <circle cx="{x:.2}" cy="{y:.2}" r="7" stroke="{color}" stroke-width="2.5" fill="#FFFFFF"><title>Vertical run · {}</title></circle>"##,
+            escape_xml(&sys.name)
+        );
+    } else {
+        let d = polyline_svg_path(pts, vp);
+        let dash = if matches!(seg.kind, MepSegmentKind::Cable | MepSegmentKind::Wire)
+            || seg.hosted_in_carrier_id.is_some()
+        {
+            r#" stroke-dasharray="5,4""#
+        } else {
+            ""
+        };
+        let width = if seg.kind == MepSegmentKind::Duct {
+            4.0
+        } else {
+            2.5
+        };
+        let _ = writeln!(
+            svg,
+            r##"      <path d="{d}" stroke="#FFFFFF" stroke-width="{:.1}" stroke-opacity="0.88"/>
+      <path d="{d}" stroke="{color}" stroke-width="{width:.1}"{dash}/>"##,
+            width + 2.5
+        );
+    }
+    let _ = writeln!(svg, "    </g>");
+}
+
+fn render_mep_node(
+    svg: &mut String,
+    node: &MepNodeEntity,
+    sys: &MepSystemEntity,
+    [x, y]: Point2,
+    degree: usize,
+) {
+    let color = escape_xml(&sys.color);
+    let open = degree <= 1 && node.kind != MepNodeKind::Cap && node.port_ref.is_none();
+    let status = if open { " · Open end" } else { "" };
+    let _ = writeln!(
+        svg,
+        r#"    <g data-entity-id="{}" data-system-id="{}" transform="translate({x:.2} {y:.2})"><title>{} · {}{status}</title>"#,
+        escape_xml(&node.id),
+        escape_xml(&sys.id),
+        escape_xml(&sys.name),
+        escape_xml(&node.name)
+    );
+    if open {
+        let _ = writeln!(
+            svg,
+            r##"      <circle r="4.25" fill="#FFFFFF" stroke="{color}" stroke-width="2.5"/>"##
+        );
+    } else if node.port_ref.is_some() {
+        let _ = writeln!(
+            svg,
+            r##"      <rect x="-4" y="-4" width="8" height="8" fill="{color}" stroke="#FFFFFF" stroke-width="1.5"/>"##
+        );
+    } else {
+        let r = if degree > 2 || node.kind == MepNodeKind::RiserAnchor {
+            4
+        } else {
+            3
+        };
+        let _ = writeln!(
+            svg,
+            r##"      <circle r="{r}" fill="{color}" stroke="#FFFFFF" stroke-width="1"/>"##
+        );
+    }
+    let _ = writeln!(svg, "    </g>");
 }
 
 fn wall_thickness(index: &ModelIndex<'_>, wall: &WallEntity) -> f64 {
@@ -712,8 +876,8 @@ fn compute_storey_bounds(
     stairs: &[&StairEntity],
     ramps: &[&RampEntity],
     curtain_walls: &[&CurtainWallEntity],
-    shafts: &[&ShaftEntity],
-    grid_axes: &[&GridAxisEntity],
+    shafts: &[(&ShaftEntity, Polygon2)],
+    grid_axes: &[(&GridAxisEntity, Vec<Point2>)],
     family_instances: &[&FamilyInstanceEntity],
 ) -> Aabb2 {
     let mut acc: Option<Aabb2> = None;
@@ -775,8 +939,8 @@ fn compute_storey_bounds(
             expand_aabb2(&mut acc, p);
         }
     }
-    for shaft in shafts {
-        for p in shaft.geometry.to_polygon(0.05).outer {
+    for (_, poly) in shafts {
+        for &p in &poly.outer {
             expand_aabb2(&mut acc, p);
         }
     }
@@ -790,8 +954,8 @@ fn compute_storey_bounds(
             }
         }
     }
-    for axis in grid_axes {
-        for p in axis.curve.sample_polyline(0.05) {
+    for (_, points) in grid_axes {
+        for &p in points {
             expand_aabb2(&mut acc, p);
         }
     }
@@ -857,13 +1021,6 @@ fn format_ring_points(ring: &[Point2], vp: &SvgViewport) -> String {
     out
 }
 
-fn world_xy_to_storey_local(world: Point2, storey_wp: &Placement2) -> Point2 {
-    let dx = world[0] - storey_wp.position[0];
-    let dy = world[1] - storey_wp.position[1];
-    let (sin_r, cos_r) = storey_wp.rotation_z.sin_cos();
-    [dx * cos_r + dy * sin_r, -dx * sin_r + dy * cos_r]
-}
-
 fn family_instance_storey_footprint(
     index: &ModelIndex<'_>,
     fi: &FamilyInstanceEntity,
@@ -889,6 +1046,225 @@ fn family_instance_storey_footprint(
     Some(out)
 }
 
+// Orthogonal dimensions in the storey frame, derived from the wall faces and
+// the parallel grid axes. Never dimension the paper, furniture or route bounds.
+fn dimensions(
+    svg: &mut String,
+    index: &ModelIndex<'_>,
+    walls: &[&WallEntity],
+    grids: &[(&GridAxisEntity, Vec<Point2>)],
+    bounds: Aabb2,
+    vp: &SvgViewport,
+) {
+    let Some(shell) = Aabb2::from_points(
+        walls
+            .iter()
+            .flat_map(|w| w.footprint_ring(wall_thickness(index, w), 0.002)),
+    ) else {
+        return;
+    };
+    let [_, top] = vp.project(bounds.max);
+    let [right, _] = vp.project(bounds.max);
+    let _ = writeln!(
+        svg,
+        r##"  <g id="dimensions" pointer-events="none" fill="#33465A" stroke="#607790" stroke-width=".8" text-anchor="middle" font-family="sans-serif" font-size="12"><title>Wall extents and grid spacing · mm</title>"##
+    );
+    for axis in 0..2 {
+        let start = vp.project(shell.min)[axis];
+        let (x, y, angle) = if axis == 0 {
+            (start, top, 0)
+        } else {
+            (right, start, -90)
+        };
+        let side = if axis == 0 { -1.0 } else { 1.0 };
+        let _ = writeln!(
+            svg,
+            r#"<g transform="translate({x:.2} {y:.2}) rotate({angle})">"#
+        );
+        let mut ticks: Vec<_> = grids
+            .iter()
+            .filter_map(|(_, pts)| {
+                let [a, b] = pts.as_slice() else { return None };
+                ((a[axis] - b[axis]).abs() < EPS
+                    && a[axis] >= shell.min[axis] - EPS
+                    && a[axis] <= shell.max[axis] + EPS)
+                    .then_some(a[axis])
+            })
+            .collect();
+        ticks.sort_by(f64::total_cmp);
+        ticks.dedup_by(|a, b| (*a - *b).abs() < EPS);
+        let full = [shell.min[axis], shell.max[axis]];
+        for (points, offset) in [(ticks.as_slice(), 20.), (full.as_slice(), 44.)] {
+            if points.len() < 2 || (offset == 20. && points == full) {
+                continue;
+            }
+            let v = side * offset;
+            let at = |s: f64| (s - shell.min[axis]) * vp.scale;
+            for &coord in points {
+                let u = at(coord);
+                let _ = writeln!(
+                    svg,
+                    r#"<path d="M {u:.2} 0 V {:.2} M {:.2} {:.2} l 6 -6"/>"#,
+                    v + side * 5.,
+                    u - 3.,
+                    v + 3.
+                );
+            }
+            for w in points.windows(2) {
+                let a = at(w[0]);
+                let b = at(w[1]);
+                let _ = writeln!(svg, r#"<path d="M {a:.2} {v:.2} H {b:.2}"/>"#);
+                if b - a > 40. {
+                    let _ = writeln!(
+                        svg,
+                        r#"<text x="{:.2}" y="{:.2}" stroke="none">{:.0}</text>"#,
+                        (a + b) * 0.5,
+                        v - 4.,
+                        (w[1] - w[0]) * 1000.
+                    );
+                }
+            }
+        }
+        let _ = writeln!(svg, "</g>");
+    }
+    let _ = writeln!(svg, "  </g>");
+}
+
+fn layer_bands(svg: &mut String, index: &ModelIndex<'_>, wall: &WallEntity, vp: &SvgViewport) {
+    let Some(Entity::AssemblyType(t)) = index.get(&wall.type_id) else {
+        return;
+    };
+    if t.layers.len() < 2 {
+        return;
+    }
+    let mut offset = wall.cross_axis_span(t.total_thickness()).0;
+    let pts = wall.curve.sample_polyline(0.01);
+    let count = pts.len();
+    let edge = |distance: f64| {
+        pts.iter().enumerate().map(move |(i, p)| {
+            let [dx, dy] = wall
+                .curve
+                .tangent_at_distance(wall.length() * i as f64 / (count - 1) as f64);
+            [p[0] - dy * distance, p[1] + dx * distance]
+        })
+    };
+    let _ = writeln!(
+        svg,
+        r#"<g data-layer="build-up" data-entity-id="{}">"#,
+        escape_xml(&wall.id)
+    );
+    for layer in &t.layers {
+        let next = offset + layer.thickness;
+        let ring: Vec<_> = edge(offset).chain(edge(next).rev()).collect();
+        let points = format_ring_points(&ring, vp);
+        if let Some(Entity::Material(m)) = index.get(&layer.material_id) {
+            let _ = writeln!(
+                svg,
+                r##"<polygon points="{points}" fill="{}" stroke="#354254" stroke-width=".7"><title>{} · {:.1} mm</title></polygon>"##,
+                escape_xml(&m.color),
+                escape_xml(&m.name),
+                layer.thickness * 1000.
+            );
+        }
+        offset = next;
+    }
+    let _ = writeln!(svg, "</g>");
+}
+
+// Project the actual primitives, not a symbol selected by family name. Keep
+// rotation, mirroring and non-uniform scale. Fall back for tilted/imported parts.
+fn plan_symbol(
+    index: &ModelIndex<'_>,
+    fi: &FamilyInstanceEntity,
+    wp: &Placement2,
+    vp: &SvgViewport,
+) -> Option<String> {
+    use bimbo_schema::{ShapeAsset, SolidPrim};
+    let Entity::FamilyType(ft) = index.get(&fi.type_id)? else {
+        return None;
+    };
+    if !matches!(
+        ft.category,
+        ComponentCategory::Furniture
+            | ComponentCategory::Casework
+            | ComponentCategory::SiteFurniture
+            | ComponentCategory::Sanitary
+            | ComponentCategory::Vegetation
+            | ComponentCategory::Lighting
+            | ComponentCategory::PlumbingEquipment
+    ) {
+        return None;
+    }
+    let ShapeAsset::Primitives { items } = &ft.shape else {
+        return None;
+    };
+    let world = index.world_placement_of_family_instance(&fi.id)?;
+    if world.rotation[0].abs() + world.rotation[1].abs() > EPS || items.len() > 160 {
+        return None;
+    }
+    let local = |[x, y]: Point2| {
+        let p = transform_point3_by_placement3([x, y, 0.], &world, fi.scale, fi.mirrored);
+        world_xy_to_storey_local([p[0], p[1]], wp)
+    };
+    let mut solids = Vec::new();
+    for item in items {
+        let b = item.local_aabb()?;
+        let ring = match item {
+            SolidPrim::Sphere { .. } | SolidPrim::Cylinder { .. }
+                if matches!(item, SolidPrim::Sphere { .. })
+                    || matches!(item,SolidPrim::Cylinder{axis,..} if axis[0].abs()+axis[1].abs()<EPS) =>
+            {
+                (0..24)
+                    .map(|i| {
+                        let (s, c) = (std::f64::consts::TAU * f64::from(i) / 24.).sin_cos();
+                        local([
+                            b.min[0] + (b.max[0] - b.min[0]) * (1. + c) / 2.,
+                            b.min[1] + (b.max[1] - b.min[1]) * (1. + s) / 2.,
+                        ])
+                    })
+                    .collect()
+            }
+            SolidPrim::Extrude { region, .. } => region
+                .to_polygon(0.01)
+                .outer
+                .into_iter()
+                .map(local)
+                .collect(),
+            _ => vec![
+                local([b.min[0], b.min[1]]),
+                local([b.max[0], b.min[1]]),
+                local([b.max[0], b.max[1]]),
+                local([b.min[0], b.max[1]]),
+            ],
+        };
+        let color = fi
+            .material_override_id
+            .as_deref()
+            .or(item.material_id())
+            .and_then(|id| index.get(id))
+            .and_then(|e| {
+                if let Entity::Material(m) = e {
+                    Some(m.color.as_str())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or("#E2E9F0");
+        solids.push((b.max[2], ring, color));
+    }
+    solids.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut body = String::new();
+    for (_, points, color) in solids {
+        let _ = write!(
+            body,
+            r##"<polygon points="{}" fill="{}" stroke="#596979" stroke-width=".85" stroke-linejoin="round"/>"##,
+            format_ring_points(&points, vp),
+            escape_xml(color)
+        );
+    }
+    Some(body)
+}
+
 fn render_family_instance(
     svg: &mut String,
     index: &ModelIndex<'_>,
@@ -896,6 +1272,7 @@ fn render_family_instance(
     storey_wp: &Placement2,
     vp: &SvgViewport,
     show_labels: bool,
+    detailed: bool,
 ) {
     let Some(ring) = family_instance_storey_footprint(index, fi, storey_wp) else {
         return;
@@ -904,10 +1281,45 @@ fn render_family_instance(
     if pts.is_empty() {
         return;
     }
+    let (fill, stroke) = match index.get(&fi.type_id) {
+        Some(Entity::FamilyType(ft)) if ft.category == ComponentCategory::Vegetation => {
+            ("#DAE6D0", "#66825F")
+        }
+        Some(Entity::FamilyType(ft)) if ft.connectors.is_empty() => ("#F8FAFC", "#667682"),
+        _ => ("#E0F2FE", "#0284C7"),
+    };
+    let layer = match index.get(&fi.type_id) {
+        Some(Entity::FamilyType(ft))
+            if matches!(
+                ft.category,
+                ComponentCategory::Furniture
+                    | ComponentCategory::SiteFurniture
+                    | ComponentCategory::Casework
+                    | ComponentCategory::Vegetation
+            ) =>
+        {
+            "furniture"
+        }
+        Some(Entity::FamilyType(ft))
+            if !ft.connectors.is_empty() || ft.category == ComponentCategory::Lighting =>
+        {
+            "fixtures"
+        }
+        _ => "objects",
+    };
+    let symbol = if detailed {
+        plan_symbol(index, fi, storey_wp, vp)
+    } else {
+        None
+    };
+    let body = symbol.unwrap_or_else(|| {
+        format!(r#"<polygon points="{pts}" fill="{fill}" fill-opacity="0.7" stroke="{stroke}" stroke-width="1"/>"#)
+    });
     let _ = writeln!(
         svg,
-        r##"    <polygon data-entity-id="{id}" points="{pts}" fill="#E0F2FE" fill-opacity="0.7" stroke="#0284C7" stroke-width="1"/>"##,
-        id = escape_xml(&fi.id),
+        r#"    <g data-entity-id="{}" data-layer="{layer}"><title>{}</title>{body}"#,
+        escape_xml(&fi.id),
+        escape_xml(&fi.name)
     );
     if show_labels {
         if let Some(ref mark) = fi.meta.mark {
@@ -922,11 +1334,17 @@ fn render_family_instance(
             );
         }
     }
+    let _ = writeln!(svg, "    </g>");
 }
 
-fn render_grid_axis(svg: &mut String, axis: &GridAxisEntity, vp: &SvgViewport, show_labels: bool) {
-    let pts = axis.curve.sample_polyline(0.02);
-    let d = polyline_svg_path(&pts, vp);
+fn render_grid_axis(
+    svg: &mut String,
+    axis: &GridAxisEntity,
+    pts: &[Point2],
+    vp: &SvgViewport,
+    show_labels: bool,
+) {
+    let d = polyline_svg_path(pts, vp);
     if !d.is_empty() {
         let _ = writeln!(
             svg,
@@ -984,12 +1402,34 @@ fn polygon_label_anchor(ring: &[Point2]) -> Point2 {
     }
 }
 
+// An area centroid can fall in a courtyard or outside a concave room.
+// In that case use the incenter of the triangle with most clearance.
+fn room_label_anchor(poly: &Polygon2) -> Point2 {
+    let center = polygon_label_anchor(&poly.outer);
+    if point_in_polygon(center, poly) {
+        return center;
+    }
+    let mut best = center;
+    let mut radius = 0.0;
+    for triangle @ [a, b, c] in triangulate_polygon(poly) {
+        let (wa, wb, wc) = (dist2(b, c), dist2(a, c), dist2(a, b));
+        let perimeter = wa + wb + wc;
+        let r = 2.0 * ring_signed_area(&triangle).abs() / perimeter;
+        if r > radius {
+            radius = r;
+            best = [0, 1].map(|i| (wa * a[i] + wb * b[i] + wc * c[i]) / perimeter);
+        }
+    }
+    best
+}
+
 fn render_space(
     svg: &mut String,
     index: &ModelIndex<'_>,
     space: &SpaceEntity,
     vp: &SvgViewport,
-    show_labels: bool,
+    labels: Option<&mut String>,
+    symbols: &[Point2],
 ) {
     let poly = space.geometry.to_polygon(0.02);
     let d = polygon_svg_path(&poly, vp);
@@ -1007,36 +1447,73 @@ fn render_space(
 
     let _ = writeln!(
         svg,
-        r##"    <path data-entity-id="{id}" d="{d}" fill="{fill}" fill-opacity="0.45" stroke="#94A3B8" stroke-width="0.75" fill-rule="evenodd"/>"##,
+        r##"    <path data-entity-id="{id}" d="{d}" fill="{fill}" fill-opacity="0.28" stroke="#94A3B8" stroke-width="0.75" fill-rule="evenodd"/>"##,
         id = escape_xml(&space.id),
+        fill = escape_xml(fill),
     );
 
-    if show_labels {
-        let anchor = polygon_label_anchor(&poly.outer);
-        let [sx, sy] = vp.project(anchor);
+    if let Some(labels) = labels {
+        let anchor = room_label_anchor(&poly);
+        let [mut sx, mut sy] = vp.project(anchor);
         let area = polygon_area(&poly);
         let title = match (&space.number, &space.meta.mark) {
             (Some(num), _) => format!("{num} {}", space.name),
             (None, Some(m)) => format!("{m} {}", space.name),
             (None, None) => space.name.clone(),
         };
+        let half_width = 3.1 * (title.chars().count() as f64) + 7.0;
+        let clear = |x: f64, y: f64| {
+            let left = symbols.partition_point(|p| p[0] < x - half_width);
+            let right = symbols.partition_point(|p| p[0] <= x + half_width);
+            symbols[left..right].iter().all(|p| (p[1] - y).abs() > 22.0)
+        };
+        if !clear(sx, sy) {
+            for (dx, dy) in [
+                (0.0, 28.0),
+                (0.0, -28.0),
+                (18.0, 0.0),
+                (-18.0, 0.0),
+                (0.0, 42.0),
+                (0.0, -42.0),
+            ] {
+                let fits = [-half_width, 0.0, half_width].into_iter().all(|x| {
+                    [-16.0, 16.0].into_iter().all(|y| {
+                        point_in_polygon(
+                            [
+                                anchor[0] + (x + dx) / vp.scale,
+                                anchor[1] - (dy + y) / vp.scale,
+                            ],
+                            &poly,
+                        )
+                    })
+                });
+                if fits && clear(sx + dx, sy + dy) {
+                    sx += dx;
+                    sy += dy;
+                    break;
+                }
+            }
+        }
         let _ = writeln!(
-            svg,
-            r##"    <text x="{sx:.2}" y="{y1:.2}" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#1E293B">{name}</text>"##,
-            y1 = sy - 2.0,
+            labels,
+            r##"    <g data-entity-id="{id}" transform="translate({sx:.2} {sy:.2})">
+      <text y="-2" font-size="12" font-weight="600" fill="#172334">{name}</text>
+      <text y="12" font-size="11" fill="#35465C">{area:.1} m²</text>
+    </g>"##,
+            id = escape_xml(&space.id),
             name = escape_xml(&title),
-        );
-        let _ = writeln!(
-            svg,
-            r##"    <text x="{sx:.2}" y="{y2:.2}" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#475569">{area:.1} m²</text>"##,
-            y2 = sy + 11.0,
         );
     }
 }
 
-fn render_shaft(svg: &mut String, shaft: &ShaftEntity, vp: &SvgViewport, show_labels: bool) {
-    let poly = shaft.geometry.to_polygon(0.02);
-    let d = polygon_svg_path(&poly, vp);
+fn render_shaft(
+    svg: &mut String,
+    shaft: &ShaftEntity,
+    poly: &Polygon2,
+    vp: &SvgViewport,
+    show_labels: bool,
+) {
+    let d = polygon_svg_path(poly, vp);
     if d.is_empty() {
         return;
     }
@@ -1373,6 +1850,7 @@ fn render_wall_opening(
     opening: &OpeningEntity,
     vp: &SvgViewport,
     show_labels: bool,
+    sliding: bool,
 ) {
     let OpeningPlacement::Wall {
         offset_along_axis,
@@ -1415,9 +1893,20 @@ fn render_wall_opening(
     left_ring.reverse();
     gap_ring.extend(left_ring);
     let gap_pts = format_ring_points(&gap_ring, vp);
+    // Services above the plan cut do not interrupt the wall below.
+    if opening.kind == OpeningKind::Void
+        && matches!(opening.placement, OpeningPlacement::Wall {sill_height, ..} if sill_height > 1.2)
+    {
+        let _ = writeln!(
+            svg,
+            r##"    <polygon data-entity-id="{}" points="{gap_pts}" fill="none" stroke="#94A3B8" stroke-width="1" stroke-dasharray="2,2"/>"##,
+            escape_xml(&opening.id)
+        );
+        return;
+    }
     let _ = writeln!(
         svg,
-        r##"    <polygon data-entity-id="{id}" points="{gap_pts}" fill="#FFFFFF" stroke="none"/>"##,
+        r##"    <g data-entity-id="{id}"><polygon points="{gap_pts}" fill="#FFFFFF" stroke="none"/>"##,
         id = escape_xml(&opening.id),
     );
 
@@ -1438,6 +1927,26 @@ fn render_wall_opening(
                 r##"    <line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="#0284C7" stroke-width="1.5"/>"##,
                 b0[0], b0[1], b1[0], b1[1],
             );
+        }
+        OpeningKind::Door | OpeningKind::Gate if sliding => {
+            let mid = 0.5 * (x0 + x1);
+            let overlap = 0.04 * (x1 - x0);
+            let track = if opening.flip_facing ^ opening.flip_hand {
+                -0.15
+            } else {
+                0.15
+            } * thickness;
+            for (start, end, y) in [
+                (x0, mid + overlap, y_mid - track),
+                (mid - overlap, x1, y_mid + track),
+            ] {
+                let [ax, ay] = vp.project(pt(start, y));
+                let [bx, by] = vp.project(pt(end, y));
+                let _ = writeln!(
+                    svg,
+                    r##"    <line class="sliding-leaf" x1="{ax:.2}" y1="{ay:.2}" x2="{bx:.2}" y2="{by:.2}" stroke="#D97706" stroke-width="1.6"/>"##
+                );
+            }
         }
         OpeningKind::Door | OpeningKind::Gate => {
             let s_hinge = if opening.flip_hand { x1 } else { x0 };
@@ -1500,6 +2009,7 @@ fn render_wall_opening(
             );
         }
     }
+    let _ = writeln!(svg, "    </g>");
 }
 
 fn render_title_bar(svg: &mut String, storey: &StoreyEntity, revision: u64, width_px: f64) {
@@ -1586,4 +2096,32 @@ pub(crate) fn escape_xml(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_labels_stay_inside_l_shaped_rooms_and_avoid_courtyards() {
+        let l_shape = Polygon2 {
+            outer: vec![
+                [0.0, 0.0],
+                [8.0, 0.0],
+                [8.0, 2.0],
+                [2.0, 2.0],
+                [2.0, 8.0],
+                [0.0, 8.0],
+            ],
+            holes: vec![],
+        };
+        let courtyard = Polygon2 {
+            outer: vec![[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]],
+            holes: vec![vec![[2.0, 2.0], [2.0, 6.0], [6.0, 6.0], [6.0, 2.0]]],
+        };
+        for poly in [l_shape, courtyard] {
+            assert!(!point_in_polygon(polygon_label_anchor(&poly.outer), &poly));
+            assert!(point_in_polygon(room_label_anchor(&poly), &poly));
+        }
+    }
 }

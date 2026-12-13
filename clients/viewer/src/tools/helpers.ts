@@ -21,76 +21,43 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-interface QueryResponse {
-  items?: Array<Record<string, unknown>>;
+export function vertexHistory() {
+  const points: Point3[] = [],
+    future: Point3[] = [];
+  return {
+    points,
+    push(point: Point3) {
+      future.length = 0;
+      points.push(point);
+    },
+    step(redo: boolean) {
+      const p = (redo ? future : points).pop();
+      if (p) (redo ? points : future).push(p);
+    },
+  };
 }
 
-export async function ensureAssemblyType(
-  usage: 'wall' | 'slab',
-  defaultName: string,
-  defaultThickness: number,
-): Promise<string> {
-  const bimbo = sdk();
-  const res = (await bimbo.query({
-    types: ['AssemblyType'],
-    compact: false,
-    limit: 200,
-  })) as QueryResponse;
-
-  const existing = (res.items ?? []).find((item) => item.usage === usage);
-  if (existing && typeof existing.id === 'string') {
-    return existing.id;
+// A single disposable mesh for a set of rectangular envelopes. Both rings use
+// the same winding and are ordered from the base to the top of each box.
+export function previewBoxes(boxes: Point3[][]) {
+  const positions: Point3[] = [],
+    indices: number[] = [];
+  for (const box of boxes) {
+    const base = positions.length;
+    positions.push(...box);
+    const quad = (a: number, b: number, c: number, d: number) => {
+      indices.push(base + a, base + b, base + c, base + c, base + d, base + a);
+    };
+    quad(0, 3, 2, 1);
+    quad(4, 5, 6, 7);
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      quad(i, j, j + 4, i + 4);
+    }
   }
-
-  const matRes = (await bimbo.query({
-    types: ['Material'],
-    compact: false,
-    limit: 50,
-  })) as QueryResponse;
-  const firstMat = (matRes.items ?? [])[0];
-  const existingMatId =
-    firstMat && typeof firstMat.id === 'string' ? firstMat.id : null;
-
-  const items: Array<Record<string, unknown>> = [];
-  let materialRef = existingMatId;
-  if (!materialRef) {
-    materialRef = '$auto_mat';
-    items.push({
-      as: materialRef,
-      intent: {
-        type: 'createMaterial',
-        name: 'Default Concrete',
-        category: 'concrete',
-        color: '#cbd5e1',
-        opacity: 1.0,
-      },
-    });
-  }
-
-  items.push({
-    as: '$auto_type',
-    intent: {
-      type: 'createAssemblyType',
-      name: defaultName,
-      usage,
-      layers: [
-        {
-          materialId: materialRef,
-          thickness: defaultThickness,
-          role: 'structure',
-        },
-      ],
-    },
-  });
-
-  const commitRes = (await bimbo.commit({
-    type: 'batch',
-    items,
-  })) as { compiled?: { refMap?: Record<string, string> } };
-
-  const createdId = commitRes.compiled?.refMap?.['$auto_type'];
-  if (!createdId) {
-    throw new Error(`Failed to create default ${usage} AssemblyType`);
-  }
-  return createdId;
+  sdk().setPreview(
+    positions.length
+      ? [{ positions, indices, normals: [], color: '#2074f3', opacity: 0.28, overlay: true }]
+      : [],
+  );
 }

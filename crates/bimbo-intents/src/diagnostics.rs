@@ -396,6 +396,7 @@ pub fn check_model(model: &BimboModel) -> Vec<Diagnostic> {
         }
     }
 
+    check_door_swings(&index, &mut diagnostics);
     // T2: FamilyInstance 3D overlap warning (same category on same storey)
     let instances = index.entities_of_type(EntityType::FamilyInstance);
     for i in 0..instances.len() {
@@ -540,6 +541,7 @@ pub fn check_model(model: &BimboModel) -> Vec<Diagnostic> {
 
         // Open free ends & port position mismatch & electrical load accumulation
         let mut total_load_va = 0.0_f64;
+        let mut port_nodes: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
         for n_ent in &nodes {
             let Entity::MepNode(node) = n_ent else {
                 continue;
@@ -574,6 +576,13 @@ pub fn check_model(model: &BimboModel) -> Vec<Diagnostic> {
                         ));
                     }
                 }
+                let bindings = port_nodes
+                    .entry((&pr.instance_id, &pr.connector_id))
+                    .or_default();
+                bindings.push(&node.id);
+                if bindings.len() > 1 {
+                    continue;
+                }
                 if let Some(Entity::FamilyInstance(fi)) = index.get(&pr.instance_id) {
                     if let Some(Entity::FamilyType(ft)) = index.get(&fi.type_id) {
                         if let Some(conn) = ft.connectors.iter().find(|c| c.id == pr.connector_id) {
@@ -585,6 +594,22 @@ pub fn check_model(model: &BimboModel) -> Vec<Diagnostic> {
                         }
                     }
                 }
+            }
+        }
+
+        for ((instance, connector), bindings) in port_nodes {
+            if bindings.len() > 1 {
+                let mut ids: Vec<_> = bindings.iter().copied().map(str::to_owned).collect();
+                ids.extend([instance.to_owned(), sys.id.clone()]);
+                diagnostics.push(Diagnostic::new(
+                    DiagnosticSeverity::Warning,
+                    "MEP_DUPLICATE_PORT_BINDING",
+                    ids,
+                    format!(
+                        "{} nodes in '{}' refer to connector '{instance}:{connector}'. Review the connections.",
+                        bindings.len(), sys.name
+                    ),
+                ));
             }
         }
 
@@ -968,4 +993,167 @@ fn mass_world_polygon(index: &ModelIndex<'_>, mass: &MassEntity) -> Option<Polyg
             .collect(),
         holes: Vec::new(),
     })
+}
+
+// Compare the quarter-circle swept by a leaf to each component's footprint.
+// Bounds are conservative for imported meshes and round fixtures.
+fn check_door_swings(index: &ModelIndex<'_>, out: &mut Vec<Diagnostic>) {
+    use bimbo_schema::{
+        transform_point2, ComponentCategory, OpeningKind, OpeningOperation, ShapeAsset,
+    };
+
+    let mut candidates = BTreeMap::<&str, Vec<_>>::new();
+    for entity in index.entities_of_type(EntityType::FamilyInstance) {
+        let Entity::FamilyInstance(fi) = entity else {
+            continue;
+        };
+        let Some(Entity::FamilyType(ft)) = index.get(&fi.type_id) else {
+            continue;
+        };
+        if !matches!(
+            ft.category,
+            ComponentCategory::Furniture
+                | ComponentCategory::Casework
+                | ComponentCategory::Sanitary
+                | ComponentCategory::PlumbingEquipment
+                | ComponentCategory::HvacEquipment
+                | ComponentCategory::SiteFurniture
+        ) {
+            continue;
+        }
+        if let Some(storey) = index.storey_of(&fi.id) {
+            candidates.entry(storey).or_default().push((fi, ft));
+        }
+    }
+    for entity in index.entities_of_type(EntityType::Opening) {
+        let Entity::Opening(op) = entity else {
+            continue;
+        };
+        if op.kind != OpeningKind::Door
+            || matches!(
+                op.type_id.as_ref().and_then(|id| index.get(id)),
+                Some(Entity::OpeningType(t)) if t.operation != OpeningOperation::SingleSwing
+            )
+        {
+            continue;
+        }
+        let OpeningPlacement::Wall {
+            offset_along_axis,
+            width,
+            height,
+            sill_height,
+        } = op.placement
+        else {
+            continue;
+        };
+        let Some(Entity::Wall(wall)) = op.parent.as_deref().and_then(|id| index.get(id)) else {
+            continue;
+        };
+        let Some(Entity::AssemblyType(assembly)) = index.get(&wall.type_id) else {
+            continue;
+        };
+        let Some(sid) = wall.parent.as_deref() else {
+            continue;
+        };
+        let (Some(frame), Some(items)) =
+            (index.world_placement_of_storey(sid), candidates.get(sid))
+        else {
+            continue;
+        };
+        let hinge = offset_along_axis + if op.flip_hand { width } else { 0.0 };
+        let origin = wall.curve.point_at_distance(hinge);
+        let [ux, uy] = wall.curve.tangent_at_distance(hinge);
+        let (right, left) = wall.cross_axis_span(assembly.total_thickness());
+        let face = if op.flip_facing { right } else { left };
+        let pivot = [origin[0] - uy * face, origin[1] + ux * face];
+        let base = frame.position[2] + wall.base_offset + sill_height;
+        let mut outer = vec![transform_point2(pivot, &frame)];
+        for step in 0..=32 {
+            let (s, c) = (std::f64::consts::FRAC_PI_2 * f64::from(step) / 32.).sin_cos();
+            let x = (width - CLASH_TOL) * c * if op.flip_hand { -1. } else { 1. };
+            let y = (width - CLASH_TOL) * s * if op.flip_facing { -1. } else { 1. };
+            outer.push(transform_point2(
+                [pivot[0] + x * ux - y * uy, pivot[1] + x * uy + y * ux],
+                &frame,
+            ));
+        }
+        let swept = Polygon2 {
+            outer,
+            holes: vec![],
+        };
+        let Some(bounds) = Aabb2::from_points(swept.outer.iter().copied()) else {
+            continue;
+        };
+        for &(instance, ft) in items {
+            let Some(world) = index.world_placement_of_family_instance(&instance.id) else {
+                continue;
+            };
+            let blocks = |b: Aabb3| {
+                let mut z_min = f64::INFINITY;
+                let mut z_max = f64::NEG_INFINITY;
+                let mut ring = Vec::new();
+                for [x, y] in [
+                    [b.min[0], b.min[1]],
+                    [b.max[0], b.min[1]],
+                    [b.max[0], b.max[1]],
+                    [b.min[0], b.max[1]],
+                ] {
+                    for z in [b.min[2], b.max[2]] {
+                        let p = bimbo_schema::transform_point3_by_placement3(
+                            [x, y, z],
+                            &world,
+                            instance.scale,
+                            instance.mirrored,
+                        );
+                        z_min = z_min.min(p[2]);
+                        z_max = z_max.max(p[2]);
+                        ring.push([p[0], p[1]]);
+                    }
+                }
+                if z_min >= base + height - CLASH_TOL || z_max <= base + CLASH_TOL {
+                    return false;
+                }
+                let Some(rect) = Aabb2::from_points(ring.iter().copied()) else {
+                    return false;
+                };
+                if !bounds.intersects(&rect) {
+                    return false;
+                }
+                let outer = if ring[0] == ring[1] {
+                    ring.into_iter().step_by(2).collect()
+                } else {
+                    vec![
+                        rect.min,
+                        [rect.max[0], rect.min[1]],
+                        rect.max,
+                        [rect.min[0], rect.max[1]],
+                    ]
+                };
+                polygons_overlap(
+                    &swept,
+                    &Polygon2 {
+                        outer,
+                        holes: vec![],
+                    },
+                )
+            };
+            let blocked = match &ft.shape {
+                ShapeAsset::Primitives { items } => {
+                    items.iter().filter_map(|s| s.local_aabb()).any(blocks)
+                }
+                shape => shape.local_aabb().is_some_and(blocks),
+            };
+            if blocked {
+                out.push(Diagnostic::new(
+                    DiagnosticSeverity::Warning,
+                    "DOOR_SWING_BLOCKED",
+                    vec![op.id.clone(), instance.id.clone()],
+                    format!(
+                        "Check '{}' opening past '{}'. Their swing and footprint overlap.",
+                        op.name, instance.name
+                    ),
+                ));
+            }
+        }
+    }
 }

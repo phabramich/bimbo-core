@@ -797,7 +797,8 @@ To keep JSON documents small and LLM contexts clean:
 - **T0:** `WALL_EXCEEDS_STOREY_HEIGHT`, `OVERLAPPING_WALLS`, `SPACE_OUTSIDE_SLAB`, `OVERLAPPING_SPACES`, `UNUSED_TYPE`, `UNUSED_MATERIAL`.
 - **T1:** `STAIR_BLONDEL_OUT_OF_RANGE`, `STAIR_RISER_EXCEEDS_TYPE`, `STAIR_TREAD_BELOW_TYPE`, `RAMP_EXCEEDS_MAX_SLOPE`, `COLUMN_WALL_CLASH`, `BEAM_OPENING_CLASH`, `ZONE_EMPTY_STOREY`, `SLAB_NO_SUPPORT`.
 - **T2:** `MISSING_ASSET_BLOB`, `INSTANCE_OVERLAP`, `DOOR_SWING_BLOCKED`.
-- **T3:** `MEP_DISCONNECTED_SUBGRAPH`, `MEP_OPEN_FREE_END`, `MEP_INSUFFICIENT_SLOPE`, `PORT_POSITION_MISMATCH`, `MEP_CLASH_STRUCTURAL`, `MEP_CLASH_ARCHITECTURAL`, `MEP_CLASH_MEP`, `CIRCUIT_BREAKER_OVERLOAD`, `CARRIER_OVERFILLED`.
+- **T3:** `MEP_DISCONNECTED_SUBGRAPH`, `MEP_OPEN_FREE_END`, `MEP_INSUFFICIENT_SLOPE`, `PORT_POSITION_MISMATCH`, `MEP_DUPLICATE_PORT_BINDING`, `MEP_CLASH_STRUCTURAL`, `MEP_CLASH_ARCHITECTURAL`, `MEP_CLASH_MEP`, `CIRCUIT_BREAKER_OVERLOAD`, `CARRIER_OVERFILLED`.
+  - `MEP_DUPLICATE_PORT_BINDING` warns when several nodes in one system reference the same `(instanceId, connectorId)`. Tracing and diagnostics count each connector's electrical rating once per system. All explicit nodes and edges retain their identities.
 - **T4:** `MASS_OVERLAP`, `REBAR_OUTSIDE_HOST_BBOX`, `EXCAVATION_OUTSIDE_TERRAIN`, `BROKEN_MODEL_LINK`.
 
 ---
@@ -811,7 +812,9 @@ To keep JSON documents small and LLM contexts clean:
 - **High-level convenience intents** (never pollute schema):
   - `T1`: `createWallAlongGrid`, `createColumnAtGrid`, `createRoomWithWalls`, `detectSpacesFromWalls`, `resizeStorey` (`strict | cascadeAbove`), `cutOpeningInSlab`.
   - `T2`: `placeOnWallFace`, `placeOnCeiling`, `placeInlineOnSegment`, `registerFamilyAsset`.
-  - `T3`: `routeMepPolyline`, `branchFromSegment`, `connectEquipment`, `createRiserAcrossStoreys`.
+  - `T3`: `routeMepPolyline`, `branchFromSegment`, `connectEquipment`, `attachMepPort`, `createRiserAcrossStoreys`.
+    - `connectEquipment` creates a route and reuses an existing port node in the specified system when the binding is unique and its position matches the connector within `EPS`. Ambiguous or displaced bindings must be resolved first.
+    - `attachMepPort { nodeId, portRef: { instanceId, connectorId } }` updates an uncapped node with no port and exactly one incident segment. Both entity IDs accept batch aliases. The node retains its identity and metadata, takes the connector position in the system frame, inherits the instance's optional storey tag, and receives `kind: "port"` and the resolved `portRef`. The connector must be unused across all systems and cannot be hosted inline on the incident segment. Domain mismatch and degenerate segment geometry fail validation.
   - `T4`: `syncGroupFromTemplate`, `addTerrainPoints`, `excavateForBuilding`.
 
 ---
