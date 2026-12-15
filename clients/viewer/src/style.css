@@ -129,6 +129,21 @@ input[type=checkbox] { width: 15px; height: 15px; }
   font-size: 13px;
 }
 .topbar .action:has(span), .filters .action:has(span) { padding-inline: 10px; }
+.topbar .action.save-html.dirty {
+  background: var(--accent, #2457e6);
+  color: #fff;
+}
+.topbar .action.save-html.dirty:hover {
+  filter: brightness(1.06);
+}
+.topbar .action.save-html.dirty::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffcf5c;
+  flex: none;
+}
 .topbar .glyph, .filters .glyph { width: 18px; height: 18px; }
 .project { justify-self: start; max-width: 100%; }
 .brand {
@@ -797,7 +812,6 @@ body:has(.edit-dialog.review[open]) .tool-dock {visibility:hidden}
 .dimension span {position:absolute;left:50%;top:-1px;color:#fff;background:#174d9d;font-size:13px;
   padding:3px 7px;border-radius:4px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap;}
 
-:lang(ru) .sync:has(.disconnected)::after {content:'Нет связи';}
 .agent-log .entity-link {width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .agent-log small,.agent-log del {display:block;color:var(--muted);}
 .agent-log summary {color:var(--ink);font-variant-numeric:tabular-nums;padding-block:10px;}

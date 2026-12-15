@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 pub mod norms;
 pub mod query;
+#[cfg(feature = "sqlite")]
 pub mod sqlite;
 pub mod store;
 pub mod types;
@@ -30,6 +31,7 @@ pub use query::{
     QuantityReport, QueryFilter, QueryResult, SectionOverview, StoreyOverview, DEFAULT_QUERY_LIMIT,
     MAX_QUERY_LIMIT,
 };
+#[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 pub use store::{
     collect_referenced_asset_sha256s, validate_and_hash_asset, DocumentStore, MemoryStore,
@@ -40,7 +42,7 @@ pub use types::{
     RevisionRecord,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use std::collections::BTreeMap;

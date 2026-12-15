@@ -1,3 +1,6 @@
+mod html_bundle;
+
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -6,8 +9,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bimbo_engine::{
-    canonical_json_bytes, evaluate_norms, norms_summary_csv, BimEngine, ChangeSet, CommitMetadata,
-    CommitResult, EngineError, EntityQuery, InspectOptions, NormsConfig, RejectCode,
+    canonical_json_bytes, collect_referenced_asset_sha256s, evaluate_norms, norms_summary_csv,
+    BimEngine, ChangeSet, CommitMetadata, CommitResult, EngineError, EntityQuery, InspectOptions,
+    NormsConfig, RejectCode,
 };
 use bimbo_intents::{
     check_model, compile_intent, intent_json_schema, IdGenerator, Intent, IntentError,
@@ -25,6 +29,10 @@ use bimbo_schema::{
 use bimbo_server::{
     serve_with_viewer, CheckResponse, CommitIntentResponse, CompiledIntentSummary,
     SchemaBundleResponse, ServerConfig,
+};
+use bimbo_wasm::{
+    decode_base64, encode_base64, BimboHtmlBundle, BundleAsset, BundleDocument, HTML_BUNDLE_FORMAT,
+    HTML_BUNDLE_VERSION,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -133,16 +141,46 @@ enum Commands {
         #[arg(long)]
         include_rebar: bool,
     },
-    /// Validate and import a .bim.json document ('-' reads stdin)
+    /// Export one or more BIM documents into a self-contained editable .bimbo.html viewer file
+    ExportHtml {
+        /// Output .bimbo.html (or .html) file path
+        #[arg(value_name = "OUT.bimbo.html")]
+        out: PathBuf,
+        /// Document IDs to bundle from the SQLite database (defaults to all documents in DB)
+        #[arg(value_name = "DOC_ID")]
+        doc_ids: Vec<String>,
+        /// Active document ID opened by default when viewing the HTML file
+        #[arg(long)]
+        active: Option<String>,
+        /// Optional page/bundle title override
+        #[arg(long)]
+        title: Option<String>,
+        /// Package directly from one or more .bim.json files instead of reading SQLite DB
+        #[arg(long = "from-json", value_name = "FILE.bim.json")]
+        from_json: Vec<PathBuf>,
+        /// Emit an empty standalone editor with no preloaded documents (for building from scratch)
+        #[arg(long)]
+        empty: bool,
+        /// Path to the prebuilt standalone HTML viewer template (defaults to $BIMBO_STANDALONE_TEMPLATE or clients/viewer/dist-standalone/bimbo-standalone.template.html)
+        #[arg(long, value_name = "TEMPLATE.html")]
+        template: Option<PathBuf>,
+    },
+    /// Validate and import a .bim.json or self-contained .bimbo.html document ('-' reads stdin)
     Import {
-        /// Input file path or '-' for stdin
+        /// Input file path (.bim.json or .bimbo.html) or '-' for stdin
         file: String,
         /// Optional explicit document ID
         #[arg(long)]
         id: Option<String>,
-        /// Auto-migrate v0.1.0 documents to v0.2.0 during import
+        /// Auto-migrate older schema documents to current version during import
         #[arg(long)]
         migrate: bool,
+        /// When importing a multi-document .bimbo.html file, select a specific embedded document ID
+        #[arg(long)]
+        doc: Option<String>,
+        /// When importing a .bimbo.html file, import all embedded documents
+        #[arg(long)]
+        all: bool,
     },
     /// Migrate a v0.1.0/v0.2.0 .bim.json document file to formatted v0.3.0 JSON
     Migrate {
@@ -454,6 +492,8 @@ enum CliError {
     Json(#[from] serde_json::Error),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("standalone HTML error: {0}")]
+    HtmlBundle(String),
 }
 
 impl CliError {
@@ -944,11 +984,175 @@ fn run(cli: Cli) -> Result<u8, CliError> {
             )?;
             Ok(EXIT_OK)
         }
-        Commands::Import { file, id, migrate } => {
+        Commands::ExportHtml {
+            out,
+            doc_ids,
+            active,
+            title,
+            from_json,
+            empty,
+            template,
+        } => {
+            let template_path =
+                html_bundle::resolve_template_path(template).map_err(CliError::HtmlBundle)?;
+            let template_html = fs::read_to_string(&template_path)?;
+
+            let mut documents = Vec::new();
+            let mut assets = Vec::new();
+
+            if !empty {
+                if !from_json.is_empty() {
+                    let temp_engine = BimEngine::in_memory();
+                    for path in &from_json {
+                        let raw = fs::read_to_string(path)?;
+                        let doc_id = html_bundle::derive_doc_id_from_path(path);
+                        let summary =
+                            temp_engine.import_json_with_migration(Some(doc_id), &raw, true)?;
+                        let model = temp_engine.get_snapshot(&summary.id)?;
+                        documents.push(BundleDocument {
+                            id: summary.id,
+                            model,
+                        });
+                    }
+                } else {
+                    let engine = BimEngine::open_sqlite(&db_path)?;
+                    let selected_ids: Vec<String> = if doc_ids.is_empty() {
+                        engine.list_documents()?.into_iter().map(|d| d.id).collect()
+                    } else {
+                        doc_ids
+                    };
+                    let mut referenced_assets = BTreeSet::new();
+                    for doc_id in selected_ids {
+                        let model = engine.get_snapshot(&doc_id)?;
+                        referenced_assets.extend(collect_referenced_asset_sha256s(&model));
+                        documents.push(BundleDocument { id: doc_id, model });
+                    }
+                    for sha256 in referenced_assets {
+                        if let Some(blob) = engine.get_asset(&sha256)? {
+                            assets.push(BundleAsset {
+                                sha256: blob.sha256,
+                                format: blob.format,
+                                data_base64: encode_base64(&blob.data),
+                            });
+                        }
+                    }
+                }
+            }
+
+            let active_doc_id = match active {
+                Some(ref requested) => {
+                    if !documents.is_empty() && !documents.iter().any(|d| d.id == *requested) {
+                        return Err(CliError::NotFound(format!(
+                            "active document '{requested}' is not among exported documents"
+                        )));
+                    }
+                    Some(requested.clone())
+                }
+                None => documents.first().map(|d| d.id.clone()),
+            };
+
+            let resolved_title = title.or_else(|| {
+                active_doc_id
+                    .as_deref()
+                    .and_then(|aid| documents.iter().find(|d| d.id == aid))
+                    .and_then(|d| d.model.root_site())
+                    .map(|s| s.name.clone())
+            });
+
+            let exported_doc_ids: Vec<String> = documents.iter().map(|d| d.id.clone()).collect();
+            let asset_count = assets.len();
+            let bundle = BimboHtmlBundle {
+                format: HTML_BUNDLE_FORMAT.to_owned(),
+                version: HTML_BUNDLE_VERSION,
+                title: resolved_title.clone(),
+                active_doc_id: active_doc_id.clone(),
+                documents,
+                assets,
+            };
+
+            let html = html_bundle::inject_bundle_into_template(&template_html, &bundle)
+                .map_err(CliError::HtmlBundle)?;
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&out, html.as_bytes())?;
+            write_json_stdout!(
+                &json!({
+                    "out": out.display().to_string(),
+                    "bytes": html.len(),
+                    "template": template_path.display().to_string(),
+                    "title": resolved_title,
+                    "activeDocId": active_doc_id,
+                    "documents": exported_doc_ids,
+                    "assetCount": asset_count,
+                }),
+                pretty
+            )?;
+            Ok(EXIT_OK)
+        }
+        Commands::Import {
+            file,
+            id,
+            migrate,
+            doc,
+            all,
+        } => {
             let raw = read_input_string(&file)?;
             let engine = BimEngine::open_sqlite(&db_path)?;
-            let summary = engine.import_json_with_migration(id, &raw, migrate)?;
-            write_json_stdout!(&summary, pretty)?;
+            if html_bundle::is_standalone_html(&raw) {
+                let bundle =
+                    html_bundle::extract_bundle_from_html(&raw).map_err(CliError::HtmlBundle)?;
+                for asset in &bundle.assets {
+                    let bytes = decode_base64(&asset.data_base64).map_err(CliError::HtmlBundle)?;
+                    engine.put_asset(&asset.format, &bytes)?;
+                }
+                if all {
+                    let mut summaries = Vec::with_capacity(bundle.documents.len());
+                    for entry in &bundle.documents {
+                        let model_json = serde_json::to_string(&entry.model)?;
+                        let summary = engine.import_json_with_migration(
+                            Some(entry.id.clone()),
+                            &model_json,
+                            migrate,
+                        )?;
+                        summaries.push(summary);
+                    }
+                    write_json_stdout!(&summaries, pretty)?;
+                } else {
+                    let chosen = if let Some(target_doc) = doc.as_deref() {
+                        bundle
+                            .documents
+                            .iter()
+                            .find(|d| d.id == target_doc)
+                            .ok_or_else(|| {
+                                CliError::NotFound(format!(
+                                    "document '{target_doc}' not found in HTML bundle"
+                                ))
+                            })?
+                    } else if let Some(active) = bundle.active_doc_id.as_deref() {
+                        bundle
+                            .documents
+                            .iter()
+                            .find(|d| d.id == active)
+                            .or_else(|| bundle.documents.first())
+                            .ok_or_else(|| {
+                                CliError::HtmlBundle("HTML bundle contains no documents".to_owned())
+                            })?
+                    } else {
+                        bundle.documents.first().ok_or_else(|| {
+                            CliError::HtmlBundle("HTML bundle contains no documents".to_owned())
+                        })?
+                    };
+                    let model_json = serde_json::to_string(&chosen.model)?;
+                    let target_id = id.or_else(|| Some(chosen.id.clone()));
+                    let summary =
+                        engine.import_json_with_migration(target_id, &model_json, migrate)?;
+                    write_json_stdout!(&summary, pretty)?;
+                }
+            } else {
+                let summary = engine.import_json_with_migration(id, &raw, migrate)?;
+                write_json_stdout!(&summary, pretty)?;
+            }
             Ok(EXIT_OK)
         }
         Commands::Migrate { input, output } => {

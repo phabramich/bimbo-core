@@ -8,6 +8,7 @@ members = [
   "crates/bimbo-server",
   "crates/bimbo-mcp",
   "crates/bimbo-cli",
+  "crates/bimbo-wasm",
 ]
 
 [workspace.package]
@@ -23,6 +24,7 @@ bimbo-intents = { path = "crates/bimbo-intents" }
 bimbo-render-plan = { path = "crates/bimbo-render-plan" }
 bimbo-server = { path = "crates/bimbo-server" }
 bimbo-mcp = { path = "crates/bimbo-mcp" }
+bimbo-wasm = { path = "crates/bimbo-wasm" }
 
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -31,6 +33,7 @@ thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 hex = "0.4"
+flate2 = "1"
 uuid = { version = "1", features = ["v4"] }
 earcutr = "0.4"
 axum = { version = "0.8", features = ["ws"] }
@@ -55,3 +58,9 @@ todo = "deny"
 unimplemented = "deny"
 unreachable = "deny"
 dbg_macro = "warn"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1

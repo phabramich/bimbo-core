@@ -163,6 +163,7 @@ dependencies = [
  "bimbo-render-plan",
  "bimbo-schema",
  "bimbo-server",
+ "bimbo-wasm",
  "clap",
  "serde_json",
  "tempfile",
@@ -248,15 +249,34 @@ dependencies = [
  "bimbo-intents",
  "bimbo-render-plan",
  "bimbo-schema",
+ "flate2",
  "futures-util",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tower-http",
  "tracing",
+]
+
+[[package]]
+name = "bimbo-wasm"
+version = "0.1.0"
+dependencies = [
+ "bimbo-engine",
+ "bimbo-intents",
+ "bimbo-render-plan",
+ "bimbo-schema",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "wasm-bindgen",
 ]
 
 [[package]]

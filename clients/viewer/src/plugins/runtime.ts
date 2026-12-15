@@ -1,4 +1,5 @@
 import type { BimboSdk } from '../sdk';
+import { createPluginWorker } from './createWorker';
 import { output, record, valuesFor, type Plugin, type Values } from './definition';
 
 export interface Plan {
@@ -39,7 +40,7 @@ function exchange(
   job: Values,
   onRead?: (method: unknown, arg: unknown) => Promise<unknown>,
 ): Promise<unknown> {
-  const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+  const worker = createPluginWorker();
   let timer: number;
   const task = new Promise<unknown>((resolve, reject) => {
     timer = window.setTimeout(() => reject(Error('Plugin timed out')), 10000);

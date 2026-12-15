@@ -42,6 +42,7 @@ const drawings: Record<string, string> = {
   plus: '<path d="M5 12h14M12 5v14"/>',
   minus: '<path d="M5 12h14"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+  save: '<path d="M5 4h11l3 3v13H5zM8 4v6h8V4M8 20v-6h8v6"/>',
   refresh: '<path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/>',
   reset: '<path d="M4 10a8 8 0 1 1 .8 6M4 4v6h6"/>',
   command: '<path d="M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3Z"/>',

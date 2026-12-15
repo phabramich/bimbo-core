@@ -1,0 +1,1 @@
+:lang(ru) .sync:has(.disconnected)::after {content:'Нет связи';}

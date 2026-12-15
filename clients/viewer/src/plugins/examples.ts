@@ -1,33 +1,28 @@
-import { language } from '../i18n';
+import { t as tx } from '../i18n';
 import { Kind, type Plugin } from './definition';
-
-const label = (ru: string, en: string) => (language === 'ru' ? ru : en);
 
 export const examples: Plugin[] = [
   {
     id: 'sample-areas',
-    title: label('Площади помещений', 'Room areas'),
-    description: label(
-      'Фильтр по площади и этажу. Нажмите на строку, чтобы найти комнату в модели.',
-      'Filter rooms by area. Click any result to locate the room.',
-    ),
+    title: tx('Room areas'),
+    description: tx('Filter rooms by area. Click any result to locate the room.'),
     fields: [
-      { id: 'min', label: label('От, м²', 'Minimum, m²'), type: Kind.Number, min: 0, default: 0 },
+      { id: 'min', label: tx('Minimum, m²'), type: Kind.Number, min: 0, default: 0 },
       {
         id: 'max',
-        label: label('До, м²', 'Maximum, m²'),
+        label: tx('Maximum, m²'),
         type: Kind.Range,
         min: 1,
         max: 150,
         step: 1,
         default: 65,
       },
-      { id: 'level', label: label('Только текущий этаж', 'Current storey only'), type: Kind.Check },
+      { id: 'level', label: tx('Current storey only'), type: Kind.Check },
     ],
     actions: [
       {
         id: 'analyze',
-        label: label('Рассчитать площади', 'Calculate areas'),
+        label: tx('Calculate areas'),
         code: `
 const { rooms } = await bim.report('coordination');
 const found = rooms.filter(r => r.areaM2 >= values.min && r.areaM2 <= values.max &&
@@ -35,26 +30,23 @@ const found = rooms.filter(r => r.areaM2 >= values.min && r.areaM2 <= values.max
 const total = found.reduce((sum, r) => sum + r.areaM2, 0);
 return {
   metrics: [
-    {label:'${label('Помещений', 'Rooms')}',value:found.length},
-    {label:'${label('Площадь', 'Area')}',value:total.toFixed(2)+' ${label('м²', 'm²')}'}
+    {label:'${tx('Rooms')}',value:found.length},
+    {label:'${tx('Area')}',value:total.toFixed(2)+' ${tx('m²')}'}
   ],
-  rows:found.slice(0,200).map(r=>({id:r.id,label:r.name,value:r.areaM2.toFixed(2)+' ${label('м²', 'm²')}'}))
+  rows:found.slice(0,200).map(r=>({id:r.id,label:r.name,value:r.areaM2.toFixed(2)+' ${tx('m²')}'}))
 };`.trim(),
       },
     ],
   },
   {
     id: 'sample-height',
-    title: label('Высота стены', 'Wall height'),
-    description: label(
-      'Выберите стену и задайте изменение высоты в метрах.',
-      'Pick a wall and set the height change in metres.',
-    ),
+    title: tx('Wall height'),
+    description: tx('Pick a wall and set the height change in metres.'),
     fields: [
-      { id: 'wall', label: label('Стена', 'Wall'), type: Kind.Entity },
+      { id: 'wall', label: tx('Wall'), type: Kind.Entity },
       {
         id: 'delta',
-        label: label('Изменение, м', 'Change, m'),
+        label: tx('Change, m'),
         type: Kind.Number,
         step: 0.05,
         default: 0.15,
@@ -63,14 +55,14 @@ return {
     actions: [
       {
         id: 'adjust',
-        label: label('Проверить изменение', 'Preview adjustment'),
+        label: tx('Preview adjustment'),
         code: `
-if (!values.wall) throw Error('${label('Укажите стену', 'Pick a wall')}');
+if (!values.wall) throw Error('${tx('Pick a wall')}');
 const {entity} = await bim.inspect(values.wall);
-if (entity.type !== 'Wall') throw Error('${label('Нужна стена', 'Select a wall')}');
+if (entity.type !== 'Wall') throw Error('${tx('Select a wall')}');
 return {
   message:entity.name,
-  metrics:[{label:'Δ',value:values.delta+' ${label('м', 'm')}'}],
+  metrics:[{label:'Δ',value:values.delta+' ${tx('m')}'}],
   intent:{type:'pushPullEntity',entityId:entity.id,deltaHeight:values.delta}
 };`.trim(),
       },
@@ -78,30 +70,27 @@ return {
   },
   {
     id: 'sample-box',
-    title: label('Объём по двум точкам', 'Two-point mass'),
-    description: label(
-      'Укажите противоположные углы на плоскости XY с отметкой 0.',
-      'Pick opposite corners on XY at elevation 0.',
-    ),
+    title: tx('Two-point mass'),
+    description: tx('Pick opposite corners on XY at elevation 0.'),
     fields: [
-      { id: 'a', label: label('Первый угол', 'First corner'), type: Kind.Point, plane: 'XY' },
-      { id: 'b', label: label('Второй угол', 'Second corner'), type: Kind.Point, plane: 'XY' },
-      { id: 'height', label: label('Высота, м', 'Height, m'), type: Kind.Number, min: 0.01, default: 3 },
-      { id: 'name', label: label('Название', 'Name'), type: Kind.Text, default: label('Объём', 'Mass') },
+      { id: 'a', label: tx('First corner'), type: Kind.Point, plane: 'XY' },
+      { id: 'b', label: tx('Second corner'), type: Kind.Point, plane: 'XY' },
+      { id: 'height', label: tx('Height, m'), type: Kind.Number, min: 0.01, default: 3 },
+      { id: 'name', label: tx('Name'), type: Kind.Text, default: tx('Mass') },
     ],
     actions: [
       {
         id: 'build',
-        label: label('Показать объём', 'Preview mass'),
+        label: tx('Preview mass'),
         code: `
-if (!values.a || !values.b) throw Error('${label('Укажите два угла', 'Pick two corners')}');
+if (!values.a || !values.b) throw Error('${tx('Pick two corners')}');
 const [x,X] = [values.a[0],values.b[0]].sort((a,b)=>a-b);
 const [y,Y] = [values.a[1],values.b[1]].sort((a,b)=>a-b);
 const outer = [[x,y],[X,y],[X,Y],[x,Y]];
 const ring = z => [...outer,outer[0]].map(p=>[...p,z]);
 const low=ring(0), high=ring(values.height);
 return {
-  metrics:[{label:'${label('Объём', 'Volume')}',value:((X-x)*(Y-y)*values.height).toFixed(2)+' ${label('м³', 'm³')}'}],
+  metrics:[{label:'${tx('Volume')}',value:((X-x)*(Y-y)*values.height).toFixed(2)+' ${tx('m³')}'}],
   lines:[low,high,...outer.map((_,i)=>[low[i],high[i]])],
   intent:{type:'createMass',name:values.name, form:{mode:'extruded',height:values.height,baseOffset:0,base:{kind:'polygon',outer}}}
 };`.trim(),

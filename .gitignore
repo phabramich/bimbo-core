@@ -11,6 +11,9 @@
 .env.*
 clients/*/node_modules
 clients/*/dist
+clients/*/dist-standalone
+clients/viewer/src/wasm-pkg
+*.bimbo.html
 
 # Local projects, test models and deliverables
 /examples/*

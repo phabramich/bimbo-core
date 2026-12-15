@@ -36,6 +36,21 @@ The agent's model write permission is independent. A plugin action can propose a
 
 Choose **Showcase → Download HTML** for a [standalone presentation](docs/journal/2026-12-13-islands.md) of all storeys in the current phase. The file opens offline. Use the arrow keys to browse storeys and switch between cutaway, facade, floor plan and separated levels. Drag to pan, scroll to zoom, press **0** to reset and use the browser's print command for the current sheet. Anyone with the file can see the drawings, project and room names and calculated areas.
 
+### Self-contained editable HTML (`.bimbo.html`)
+
+For single-file portable projects outside a running server, `bimbo` can package one or more documents together with the full 3D viewer and WebAssembly engine (`crates/bimbo-wasm`) into a single `.bimbo.html` file:
+
+```bash
+./scripts/build-standalone-viewer.sh
+bimbo --db project.db export-html project.bimbo.html --active my-doc
+# Or create an empty standalone editor for building from scratch:
+bimbo export-html blank.bimbo.html --empty
+# Import an edited .bimbo.html back into SQLite:
+bimbo --db project.db import project.bimbo.html --all
+```
+
+Opening the `.bimbo.html` file directly in a browser loads the model offline with full UI, editing, and **WebMCP** support (including `bimbo_guide` built-in format docs, `bimbo_create_doc`, `bimbo_switch_doc`, and incremental commits). Unsaved edits guard against accidental tab closure (`beforeunload`), and **Save** (**⌘S** / **Ctrl+S**) writes back a self-contained `.bimbo.html` with the updated model.
+
 Choose **Visualize** for a [read-only architectural view](docs/journal/2026-12-13-presentation.md). Try **Street** at **Sunset**, switch to **District** to see the neighbourhood, or press **F** to hide the controls. Copy the address to reopen the same camera preset and light. **Back** returns to the workspace with your draft intact.
 
 [![Street view at sunset with example surroundings in Moscow. Map data © OpenStreetMap contributors](docs/journal/presentation/sunset.jpg)](docs/journal/2026-12-13-presentation.md)
@@ -90,6 +105,7 @@ crates/
 ├── bimbo-render-plan/   # Projection: 3D RenderPlan + 2D SVG floorplan
 ├── bimbo-server/        # Layer 4: Axum HTTP API + WebSocket live pub/sub
 ├── bimbo-mcp/           # Layer 4: stdio JSON-RPC 2.0 MCP server (local SQLite or --server HTTP)
+├── bimbo-wasm/          # Layer 4: In-browser WebAssembly adapter for self-contained .bimbo.html files
 └── bimbo-cli/           # Single standalone binary: `bimbo`
 docs/
 ├── VISION.md                        # BIM-as-OS concept: rock-solid core + vibe-coded tools

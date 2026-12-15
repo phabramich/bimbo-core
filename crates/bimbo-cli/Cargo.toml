@@ -16,6 +16,7 @@ bimbo-intents.workspace = true
 bimbo-render-plan.workspace = true
 bimbo-server.workspace = true
 bimbo-mcp.workspace = true
+bimbo-wasm.workspace = true
 clap.workspace = true
 tokio.workspace = true
 tracing.workspace = true

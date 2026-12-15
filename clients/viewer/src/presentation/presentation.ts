@@ -238,7 +238,7 @@ export function mount(
   originType.value = site ? 'model' : 'building';
   const actions = el('div', 'presentation-actions');
   let reset: HTMLButtonElement | undefined;
-  const local = button(tx('Example'), () => void load(Source.Demo));
+  const local = import.meta.env.VITE_ENGLISH_ONLY === '1' ? null : button(tx('Example'), () => void load(Source.Demo));
   const clear = button(tx('No map'), () => {
     pending?.abort();
     pending = undefined;
@@ -262,7 +262,8 @@ export function mount(
     if (f) void load(Source.File, f);
     file.value = '';
   };
-  actions.append(download, open, local, clear, file);
+  if (local) actions.append(download, open, local, clear, file);
+  else actions.append(download, open, clear, file);
   panel.append(
     el('h3', '', tx('Surroundings')),
     info,
@@ -273,7 +274,9 @@ export function mount(
     el(
       'div',
       'presentation-note',
-      tx('Load OSM sends a 420 m map area to VK Maps Overpass. You can also open a local OSM JSON extract. Heights without survey data are approximate.'),
+      import.meta.env.VITE_ENGLISH_ONLY === '1'
+        ? tx('Load OSM sends a 420 m map area to OpenStreetMap Overpass. You can also open a local OSM JSON extract. Heights without survey data are approximate.')
+        : tx('Load OSM sends a 420 m map area to VK Maps Overpass. You can also open a local OSM JSON extract. Heights without survey data are approximate.'),
     ),
   );
   if (site) {
@@ -320,7 +323,7 @@ export function mount(
       if (f && f.size > 16 * 1024 * 1024) throw Error(tx('Choose a smaller local map (up to 16 MB).'));
       let raw: unknown;
       if (f) raw = JSON.parse(await f.text());
-      else if (sample)
+      else if (import.meta.env.VITE_ENGLISH_ONLY !== '1' && sample)
         raw = await fetch(path + 'khamovniki.json', { signal: request.signal }).then(r => r.json());
       else raw = await fetchDistrict(mapCenter(anchor, origin, scene.center), request.signal);
       if (pending !== request || signal.aborted) return;
@@ -332,12 +335,14 @@ export function mount(
         throw Error(tx('Map lies outside the scene. Check the centre and origin.'));
       const next = scene.replace(features);
       if (!next) return;
-      label.textContent = sample
-        ? tx('Moscow · Example')
-        : (f ? tx('Local map · ') : '') + anchor.latitude.toFixed(5) + ', ' + anchor.longitude.toFixed(5);
+      label.textContent =
+        import.meta.env.VITE_ENGLISH_ONLY !== '1' && sample
+          ? tx('Moscow · Example')
+          : (f ? tx('Local map · ') : '') + anchor.latitude.toFixed(5) + ', ' + anchor.longitude.toFixed(5);
       attribution.hidden = false;
       info.textContent = next.buildings + tx(' buildings · ') + next.streets + tx(' street segments');
-      mapLabel.textContent = sample ? tx('Khamovniki, Moscow · Example location') : tx('Map loaded for this view.');
+      mapLabel.textContent =
+        import.meta.env.VITE_ENGLISH_ONLY !== '1' && sample ? tx('Khamovniki, Moscow · Example location') : tx('Map loaded for this view.');
     } catch (error) {
       if (pending !== request || signal.aborted) return;
       mapLabel.textContent =

@@ -1,8 +1,10 @@
-import { language, nextLanguage, t as tx } from './i18n';
+import { englishOnly, language, nextLanguage, t as tx } from './i18n';
 import { View } from './coordination';
 import { el } from './tools/helpers';
 import { icon } from './icons';
 import { choice } from './schedules';
+import brandUrl from './brand.svg';
+import { getStandaloneHost } from './standaloneHost';
 
 export enum Panel {
   Closed = '',
@@ -40,7 +42,7 @@ function mainMenu(
   brand.setAttribute('aria-label', brand.title);
   brand.setAttribute('aria-haspopup', 'menu');
   const mark = el('img', 'wordmark');
-  mark.src = new URL('./brand.svg', import.meta.url).href;
+  mark.src = brandUrl;
   mark.alt = 'BIMbo';
   mark.draggable = false;
   brand.append(mark, icon('down'));
@@ -58,6 +60,14 @@ function mainMenu(
     return row;
   }
   const newDoc = item('New project', 'plus');
+  const saveMenu = item('Save HTML', 'save');
+  const saveShortcut = el('kbd', '', /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ S' : 'Ctrl S');
+  saveShortcut.setAttribute('aria-hidden', 'true');
+  saveMenu.append(saveShortcut);
+  const saveCopy = item('Save copy…', 'download');
+  const standaloneActive = !!getStandaloneHost();
+  saveMenu.hidden = !standaloneActive;
+  saveCopy.hidden = !standaloneActive;
   const summary = item('Project overview', 'details');
   const reload = item('Refresh projects', 'refresh');
   const find = item('Find a command…', 'search');
@@ -77,24 +87,29 @@ function mainMenu(
   reload.onclick = () => refresh.click();
   find.onclick = () => commands.click();
 
-  const languages = el('div', 'menu-languages');
-  languages.setAttribute('role', 'group');
-  languages.setAttribute('aria-label', tx('Language'));
-  languages.append(icon('globe'), el('span', '', tx('Language')));
-  const choice = (name: string, code: string) => {
-    const option = el('button', '', name);
-    option.lang = code;
-    option.tabIndex = -1;
-    option.setAttribute('role', 'menuitemradio');
-    option.setAttribute('aria-checked', String(code === language));
-    if (code !== language) option.onclick = nextLanguage;
-    languages.append(option);
-    return option;
-  };
-  const ru = choice('Русский', 'ru');
-  const en = choice('English', 'en');
-  const lang = language === 'ru' ? en : ru;
-  popup.append(newDoc, summary, reload, el('hr'), find, fullscreen, el('hr'), languages);
+  let lang: HTMLButtonElement | null = null;
+  if (!englishOnly) {
+    const languages = el('div', 'menu-languages');
+    languages.setAttribute('role', 'group');
+    languages.setAttribute('aria-label', tx('Language'));
+    languages.append(icon('globe'), el('span', '', tx('Language')));
+    const choice = (name: string, code: string) => {
+      const option = el('button', '', name);
+      option.lang = code;
+      option.tabIndex = -1;
+      option.setAttribute('role', 'menuitemradio');
+      option.setAttribute('aria-checked', String(code === language));
+      if (code !== language) option.onclick = nextLanguage;
+      languages.append(option);
+      return option;
+    };
+    const ru = choice('Русский', 'ru');
+    const en = choice('English', 'en');
+    lang = language === 'ru' ? en : ru;
+    popup.append(newDoc, saveMenu, saveCopy, summary, reload, el('hr'), find, fullscreen, el('hr'), languages);
+  } else {
+    popup.append(newDoc, saveMenu, saveCopy, summary, reload, el('hr'), find, fullscreen);
+  }
 
   function close(restore = false) {
     popup.hidden = true;
@@ -172,7 +187,7 @@ function mainMenu(
     },
     true,
   );
-  return { brand, popup, newDoc, lang, fullscreen };
+  return { brand, popup, newDoc, saveMenu, saveCopy, lang, fullscreen };
 }
 
 export function buildShell(root: HTMLElement) {
@@ -211,6 +226,9 @@ export function buildShell(root: HTMLElement) {
   const history = el('div', 'history');
   history.append(undo, redo);
   const editMode = action(tx('Edit model'), 'select', tx('Edit model'), 'edit-mode');
+  const saveHtml = action(tx('Save HTML'), 'save', tx('Save'), 'save-html');
+  saveHtml.title = tx('Save updated self-contained HTML (Cmd/Ctrl+S)');
+  saveHtml.hidden = !getStandaloneHost();
   undo.title = tx('Undo (Ctrl / ⌘ Z)');
   redo.title = tx('Redo (Ctrl / ⌘ Shift Z)');
   const agent = action(tx('Agent access'), 'agent', 'WebMCP', 'agent');
@@ -219,7 +237,7 @@ export function buildShell(root: HTMLElement) {
   const agentPanel = el('section', 'agent-panel');
   agentPanel.hidden = true;
   project.append(docSelect, status, history);
-  right.append(commands, leftBtn, review, rightBtn, libraryButton, agent, editMode);
+  right.append(commands, leftBtn, review, rightBtn, libraryButton, agent, saveHtml, editMode);
   for (const control of [svgCloseBtn, svgModalBtn]) control.title = control.getAttribute('aria-label')!;
   topbar.append(project, switcher, right);
 
@@ -532,6 +550,7 @@ export function buildShell(root: HTMLElement) {
     rightBtn.setAttribute('aria-pressed', String(current === Panel.Details));
     review.setAttribute('aria-pressed', String(current === Panel.Checks));
     checksButton.setAttribute('aria-pressed', String(current === Panel.Checks));
+    if (current === Panel.Checks) clashesHost.dispatchEvent(new Event('panelopen'));
   };
   const toggle = (next: Panel) => showPanel(current === next ? Panel.Closed : next);
   agent.onclick = () => toggle(Panel.Agent);
@@ -561,7 +580,7 @@ export function buildShell(root: HTMLElement) {
   const svgHeader = el('div', 'modal-header surface');
   const svgStoreySelect = el('select');
   const layers = action(tx('Plan layers'), 'storey', tx('Layers'));
-  const svgDrafting = action('Чертёжный вид', 'plan', 'Чертёж');
+  const svgDrafting = action(tx('Drafting view'), 'plan', tx('Drafting'));
   svgDrafting.setAttribute('aria-pressed', 'false');
   const planFit = action(tx('Fit plan'), 'fit');
   const scope = el('span', 'plan-scope');
@@ -634,6 +653,9 @@ export function buildShell(root: HTMLElement) {
     libraryButton,
     agentPanel,
     lang: app.lang,
+    saveHtml,
+    saveMenu: app.saveMenu,
+    saveCopy: app.saveCopy,
     treeHdr,
     treeSec,
     checkButtons,

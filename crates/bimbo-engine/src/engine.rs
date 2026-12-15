@@ -1,5 +1,6 @@
+#[cfg(feature = "sqlite")]
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bimbo_schema::{BimboModel, ModelLinkEntity, PatchTransaction};
 
@@ -9,6 +10,7 @@ use crate::query::{
     build_summary_view, compute_quantities, list_model_links, run_inspect, run_query,
     DocumentSummaryView, EntityQuery, InspectOptions, InspectResult, QuantityReport, QueryResult,
 };
+#[cfg(feature = "sqlite")]
 use crate::sqlite::SqliteStore;
 use crate::store::{collect_referenced_asset_sha256s, DocumentStore, MemoryStore};
 use crate::types::{AssetBlob, CommitMetadata, CommitResult, DocumentSummary, RevisionRecord};
@@ -24,6 +26,13 @@ impl BimEngine {
         }
     }
 
+    pub fn in_memory_with_clock(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self {
+            store: Mutex::new(Box::new(MemoryStore::with_clock(clock))),
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
     pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self, EngineError> {
         let store = SqliteStore::open(path)?;
         Ok(Self {
@@ -31,6 +40,7 @@ impl BimEngine {
         })
     }
 
+    #[cfg(feature = "sqlite")]
     pub fn open_sqlite_in_memory() -> Result<Self, EngineError> {
         let store = SqliteStore::open_in_memory()?;
         Ok(Self {

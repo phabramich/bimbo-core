@@ -1,9 +1,29 @@
-export type Point3 = [number, number, number];
+import {
+  decodeRenderPlanBinary,
+  type Aabb3,
+  type InstanceMeshRef,
+  type Point3,
+  type RenderLine,
+  type RenderMesh,
+  type RenderPlan,
+  type RenderPlanDiff,
+  type RenderTemplate,
+  type RenderTemplateInstance,
+} from './render/bmbp';
+import { getStandaloneHost } from './standaloneHost';
 
-export interface Aabb3 {
-  min: Point3;
-  max: Point3;
-}
+export {
+  decodeRenderPlanBinary,
+  type Aabb3,
+  type InstanceMeshRef,
+  type Point3,
+  type RenderLine,
+  type RenderMesh,
+  type RenderPlan,
+  type RenderPlanDiff,
+  type RenderTemplate,
+  type RenderTemplateInstance,
+};
 
 export interface DocumentSummary {
   id: string;
@@ -52,57 +72,6 @@ export interface DocumentSummaryView {
   worldAabb: Aabb3 | null;
 }
 
-export interface RenderMesh {
-  entityId: string;
-  entityType: string;
-  name: string;
-  buildingId: string | null;
-  storeyId: string | null;
-  materialId: string | null;
-  color: string;
-  opacity: number;
-  doubleSided?: boolean;
-  positions: Point3[] | Float32Array;
-  normals: Point3[] | Float32Array;
-  indices: number[] | Uint32Array;
-  aabb: Aabb3;
-}
-
-export interface RenderLine {
-  entityId: string;
-  entityType: string;
-  label: string;
-  buildingId: string | null;
-  start: Point3;
-  end: Point3;
-  color: string;
-}
-
-export interface InstanceMeshRef {
-  entityId: string;
-  sha256: string;
-  format: string;
-  transform: number[];
-  mirrored: boolean;
-  materialOverrideColor?: string | null;
-  bbox: Aabb3;
-}
-
-export interface RenderPlan {
-  revision: number;
-  meshes: RenderMesh[];
-  instances?: InstanceMeshRef[];
-  lines: RenderLine[];
-  worldAabb: Aabb3 | null;
-  baseRevision?: number;
-  affectedEntityIds?: string[];
-}
-
-export interface RenderPlanDiff extends RenderPlan {
-  baseRevision: number;
-  affectedEntityIds: string[];
-}
-
 export interface RenderPlanOptions {
   storeyIds?: string[];
   spaces?: boolean;
@@ -112,6 +81,8 @@ export interface RenderPlanOptions {
   includeRebar?: boolean;
   maxChordErr?: number;
   sinceRevision?: number;
+  v?: number;
+  quality?: 'interactive' | 'review' | 'export';
 }
 
 export type ClashKind =
@@ -200,6 +171,7 @@ export interface ChangeSet {
 
 export type WsServerMessage =
   | { type: 'snapshot'; docId: string; model: { revision: number } }
+  | { type: 'subscribed'; docId: string; revision: number }
   | {
       type: 'changeSet';
       docId: string;
@@ -233,8 +205,13 @@ export function assetUrl(sha256: string): string {
   return `/api/assets/${encodeURIComponent(sha256)}`;
 }
 
-export function createDocument(name:string): Promise<DocumentSummary> {
-  return fetchJson('/api/v1/docs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+export function createDocument(name: string, id?: string): Promise<DocumentSummary> {
+  const payload = id ? { id, name } : { name };
+  return fetchJson('/api/v1/docs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function listDocs(): Promise<DocumentSummary[]> {
@@ -282,142 +259,27 @@ function buildRenderPlanQuery(opts: RenderPlanOptions): string {
   if (opts.sinceRevision !== undefined) {
     params.set('sinceRevision', String(opts.sinceRevision));
   }
+  if (opts.v !== undefined) {
+    params.set('v', String(opts.v));
+  }
+  if (opts.quality !== undefined) {
+    params.set('quality', opts.quality);
+  }
   const qs = params.toString();
   return qs ? `?${qs}` : '';
 }
 
-interface BinaryMeshHeader {
-  entityId: string;
-  entityType: string;
-  name: string;
-  buildingId?: string | null;
-  storeyId?: string | null;
-  materialId?: string | null;
-  color: string;
-  opacity: number;
-  doubleSided?: boolean;
-  aabb?: Aabb3;
-  posByteOffset: number;
-  posFloatCount: number;
-  normByteOffset: number;
-  normFloatCount: number;
-  idxByteOffset: number;
-  idxCount: number;
-}
-
-interface BinaryPlanHeader {
-  docId?: string;
-  revision: number;
-  baseRevision?: number;
-  affectedEntityIds?: string[];
-  bbox: Aabb3 | null;
-  instances?: InstanceMeshRef[];
-  gridLines?: RenderLine[];
-  spaces?: unknown[];
-  meshes: BinaryMeshHeader[];
-}
-
-export function parseRenderPlanBinary(buffer: ArrayBuffer): RenderPlan {
-  if (buffer.byteLength < 12) {
-    throw new Error('Invalid BMBP payload: shorter than 12 bytes');
-  }
-  const magic = new Uint8Array(buffer, 0, 4);
-  if (
-    magic[0] !== 0x42 ||
-    magic[1] !== 0x4d ||
-    magic[2] !== 0x42 ||
-    magic[3] !== 0x50
-  ) {
-    throw new Error('Invalid BMBP magic header');
-  }
-  const view = new DataView(buffer);
-  const version = view.getUint32(4, true);
-  if (version !== 1) {
-    throw new Error(`Unsupported BMBP version: ${version}`);
-  }
-  const jsonLen = view.getUint32(8, true);
-  const binStart = 12 + jsonLen;
-  if (binStart > buffer.byteLength) {
-    throw new Error('Invalid BMBP payload: JSON header truncated');
-  }
-
-  const jsonBytes = new Uint8Array(buffer, 12, jsonLen);
-  const header = JSON.parse(
-    new TextDecoder().decode(jsonBytes),
-  ) as BinaryPlanHeader;
-
-  const meshes: RenderMesh[] = header.meshes.map((mh) => {
-    const positions = new Float32Array(
-      buffer,
-      binStart + mh.posByteOffset,
-      mh.posFloatCount,
-    );
-    const normals = new Float32Array(
-      buffer,
-      binStart + mh.normByteOffset,
-      mh.normFloatCount,
-    );
-    const indices = new Uint32Array(
-      buffer,
-      binStart + mh.idxByteOffset,
-      mh.idxCount,
-    );
-
-    let aabb = mh.aabb;
-    if (!aabb) {
-      if (positions.length >= 3) {
-        const min: Point3 = [positions[0]!, positions[1]!, positions[2]!];
-        const max: Point3 = [positions[0]!, positions[1]!, positions[2]!];
-        for (let i = 3; i < positions.length; i += 3) {
-          const x = positions[i]!;
-          const y = positions[i + 1]!;
-          const z = positions[i + 2]!;
-          if (x < min[0]) min[0] = x;
-          if (y < min[1]) min[1] = y;
-          if (z < min[2]) min[2] = z;
-          if (x > max[0]) max[0] = x;
-          if (y > max[1]) max[1] = y;
-          if (z > max[2]) max[2] = z;
-        }
-        aabb = { min, max };
-      } else {
-        aabb = { min: [0, 0, 0], max: [0, 0, 0] };
-      }
-    }
-
-    return {
-      entityId: mh.entityId,
-      entityType: mh.entityType,
-      name: mh.name,
-      buildingId: mh.buildingId ?? null,
-      storeyId: mh.storeyId ?? null,
-      materialId: mh.materialId ?? null,
-      color: mh.color,
-      opacity: mh.opacity,
-      doubleSided: mh.doubleSided ?? true,
-      positions,
-      normals,
-      indices,
-      aabb,
-    };
-  });
-
-  return {
-    revision: header.revision,
-    meshes,
-    instances: header.instances ?? [],
-    lines: header.gridLines ?? [],
-    worldAabb: header.bbox ?? null,
-    baseRevision: header.baseRevision,
-    affectedEntityIds: header.affectedEntityIds,
-  };
-}
+export const parseRenderPlanBinary = decodeRenderPlanBinary;
 
 export async function fetchRenderPlanBinary(
   docId: string,
   opts: RenderPlanOptions,
 ): Promise<RenderPlan> {
-  const suffix = buildRenderPlanQuery(opts);
+  const suffix = buildRenderPlanQuery({
+    ...opts,
+    v: opts.v ?? 2,
+    quality: opts.quality ?? 'interactive',
+  });
   const resp = await fetch(
     `/api/v1/docs/${encodeURIComponent(docId)}/render-plan.bin${suffix}`,
   );
@@ -428,7 +290,7 @@ export async function fetchRenderPlanBinary(
     );
   }
   const buffer = await resp.arrayBuffer();
-  return parseRenderPlanBinary(buffer);
+  return decodeRenderPlanBinary(buffer);
 }
 
 export async function fetchRenderPlanDiffBinary(
@@ -436,7 +298,12 @@ export async function fetchRenderPlanDiffBinary(
   sinceRevision: number,
   opts: RenderPlanOptions,
 ): Promise<RenderPlanDiff> {
-  const suffix = buildRenderPlanQuery({ ...opts, sinceRevision });
+  const suffix = buildRenderPlanQuery({
+    ...opts,
+    sinceRevision,
+    v: opts.v ?? 2,
+    quality: opts.quality ?? 'interactive',
+  });
   const resp = await fetch(
     `/api/v1/docs/${encodeURIComponent(docId)}/render-plan-diff.bin${suffix}`,
   );
@@ -447,7 +314,7 @@ export async function fetchRenderPlanDiffBinary(
     );
   }
   const buffer = await resp.arrayBuffer();
-  const plan = parseRenderPlanBinary(buffer);
+  const plan = decodeRenderPlanBinary(buffer);
   if (
     typeof plan.baseRevision !== 'number' ||
     !Array.isArray(plan.affectedEntityIds)
@@ -583,6 +450,7 @@ export class BimboWsClient {
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private disposed = false;
+  private standaloneUnsub: (() => void) | null = null;
   private readonly callbacks: WsClientCallbacks;
 
   constructor(callbacks: WsClientCallbacks) {
@@ -591,6 +459,18 @@ export class BimboWsClient {
 
   connect(): void {
     if (this.disposed) return;
+    const standalone = getStandaloneHost();
+    if (standalone) {
+      if (!this.standaloneUnsub) {
+        this.standaloneUnsub = standalone.onMutation((event) => {
+          if (event.revision !== null) {
+            this.callbacks.onChangeSet(event.docId, event.revision, event.invalidatedIds);
+          }
+        });
+      }
+      this.callbacks.onStatusChange('connected');
+      return;
+    }
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN ||
@@ -612,7 +492,7 @@ export class BimboWsClient {
       this.reconnectDelayMs = 500;
       this.callbacks.onStatusChange('connected');
       if (this.docId) {
-        this.send({ type: 'subscribe', docId: this.docId });
+        this.send({ type: 'subscribe', docId: this.docId, light: true });
       }
       this.startPing();
     });
@@ -624,6 +504,9 @@ export class BimboWsClient {
         switch (msg.type) {
           case 'snapshot':
             this.callbacks.onSnapshot(msg.docId, msg.model.revision);
+            break;
+          case 'subscribed':
+            this.callbacks.onSnapshot(msg.docId, msg.revision);
             break;
           case 'changeSet':
             this.callbacks.onChangeSet(
@@ -670,7 +553,7 @@ export class BimboWsClient {
     }
     this.docId = docId;
     if (docId && this.ws?.readyState === WebSocket.OPEN) {
-      this.send({ type: 'subscribe', docId });
+      this.send({ type: 'subscribe', docId, light: true });
     }
   }
 
@@ -678,6 +561,10 @@ export class BimboWsClient {
     this.disposed = true;
     this.clearReconnectTimer();
     this.stopPing();
+    if (this.standaloneUnsub) {
+      this.standaloneUnsub();
+      this.standaloneUnsub = null;
+    }
     if (this.ws) {
       this.ws.close();
       this.ws = null;

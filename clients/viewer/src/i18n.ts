@@ -3,23 +3,26 @@ export enum Language {
   Russian = 'ru',
 }
 
-function preference() {
-  if (typeof location === 'undefined') return Language.English;
+export const englishOnly = import.meta.env.VITE_ENGLISH_ONLY === '1';
+
+function preference(): Language {
+  if (englishOnly || typeof location === 'undefined') return Language.English;
   const request = new URLSearchParams(location.search).get('lang');
-  if (request === 'ru' || request === 'en') return request;
+  if (request === 'ru' || request === 'en') return request as Language;
   try {
     const saved = localStorage.getItem('bimbo.language');
-    if (saved === 'ru' || saved === 'en') return saved;
+    if (saved === 'ru' || saved === 'en') return saved as Language;
   } catch {
     /* No persistent storage in this browser */
   }
   return navigator.language.startsWith('ru') ? Language.Russian : Language.English;
 }
 
-export const language = preference();
+export const language: Language = englishOnly ? Language.English : preference();
 if (typeof document !== 'undefined') document.documentElement.lang = language;
 
 export function nextLanguage() {
+  if (englishOnly) return;
   const next = language === Language.Russian ? Language.English : Language.Russian;
   const url = new URL(location.href);
   url.searchParams.set('lang', next);
@@ -812,7 +815,71 @@ const ru: Record<string, string> = {
   Conduit: 'Канал',
   Wire: 'Провод',
   Busbar: 'Шина',
+  'Drafting view': 'Чертёжный вид',
+  Drafting: 'Чертёж',
+  'Model analysis': 'Анализ модели',
+  'Plans, stacks and schedules': 'Планы, вертикали и ведомости',
+  'Element links': 'Связи элемента',
+  'Bind to walls': 'Привязать к стенам',
+  'Unbind walls': 'Отвязать стены',
+  'Snapshot unavailable': 'Снимок недоступен',
+  'Model changed': 'Модель изменилась',
+  'Unbind boundaries?': 'Снять привязку?',
+  'Bind boundaries?': 'Привязать границы?',
+  'Current outline will be preserved.': 'Текущий контур сохранится.',
+  'Walls · ': 'Стены · ',
+  'Room boundaries will change': 'Изменятся границы помещений',
+  'Change cancelled': 'Изменение отменено',
+  'm²': 'м²',
+  'Read-only': 'Только чтение',
+  'Create branch': 'Создать ветку',
+  Commit: 'Закоммитить',
+  'Commit to ': 'Коммит в ',
+  'Commit message': 'Сообщение коммита',
+  'Edits from Studio': 'Правки из Studio',
+  'Model changed. Reopen the form.': 'Модель изменилась. Откройте форму заново.',
+  'Failed to save commit. Code ': 'Не удалось сохранить коммит. Код ',
+  'Commit saved to ': 'Коммит сохранён в ',
+  'Checking workspace changes…': 'Проверяем изменения в рабочей копии…',
+  'Check the branch and reload the model': 'Проверьте ветку и обновите модель',
+  'Save changes to branch ': 'Сохранить правки в ветке ',
+  'All changes are already saved': 'Все изменения уже сохранены',
+  'Workspace status unavailable': 'Статус рабочей копии недоступен',
+  'New branch name from ': 'Имя новой ветки от ',
+  'Failed to create branch · ': 'Не удалось создать ветку · ',
+  'Room areas': 'Площади помещений',
+  'Filter rooms by area. Click any result to locate the room.': 'Фильтр по площади и этажу. Нажмите на строку, чтобы найти комнату в модели.',
+  'Minimum, m²': 'От, м²',
+  'Maximum, m²': 'До, м²',
+  'Current storey only': 'Только текущий этаж',
+  'Calculate areas': 'Рассчитать площади',
+  'Wall height': 'Высота стены',
+  'Pick a wall and set the height change in metres.': 'Выберите стену и задайте изменение высоты в метрах.',
+  'Change, m': 'Изменение, м',
+  'Preview adjustment': 'Проверить изменение',
+  'Pick a wall': 'Укажите стену',
+  'Select a wall': 'Нужна стена',
+  'Two-point mass': 'Объём по двум точкам',
+  'Pick opposite corners on XY at elevation 0.': 'Укажите противоположные углы на плоскости XY с отметкой 0.',
+  'First corner': 'Первый угол',
+  'Second corner': 'Второй угол',
+  'Height, m': 'Высота, м',
+  'Preview mass': 'Показать объём',
+  'Pick two corners': 'Укажите два угла',
+  'm³': 'м³',
+  'No cap or equipment connection.': 'Нет заглушки или подключения к оборудованию.',
+  'Door swing overlaps an item. Check the clearance on plan.': 'Траектория открывания двери пересекает предмет. Проверьте зазор на плане.',
+  'Save': 'Сохранить',
+  'Save HTML': 'Сохранить HTML',
+  'Save copy…': 'Сохранить копию…',
+  'Save updated self-contained HTML (Cmd/Ctrl+S)': 'Сохранить обновлённый автономный HTML (⌘S / Ctrl+S)',
+  'Unsaved changes · Save HTML (Cmd/Ctrl+S)': 'Есть несохранённые изменения · Сохранить HTML (⌘S / Ctrl+S)',
+  'Local file': 'Локальный файл',
+  'Saved': 'Сохранено',
+  'Failed to save HTML': 'Не удалось сохранить HTML',
+  'Changes stay in memory until you save the HTML file (Cmd/Ctrl+S).': 'Изменения хранятся в памяти, пока вы не сохраните HTML-файл (⌘S / Ctrl+S).',
 };
 export function t(label: string): string {
+  if (englishOnly) return label;
   return language === Language.Russian && Object.hasOwn(ru, label) ? ru[label]! : label;
 }

@@ -1,4 +1,5 @@
-import { getChecks } from './api';
+import { getChecks, getNorms, listDocs, type DocumentSummary } from './api';
+import { getAgentGuide } from './agentGuide';
 import type { createPlugins } from './plugins';
 import type { BimboSdkHandle } from './sdk';
 import { t } from './i18n';
@@ -27,6 +28,14 @@ interface Schema {
   definitions: Args;
 }
 
+export interface AgentHost {
+  listDocs(): DocumentSummary[];
+  createDoc(name: string, id?: string, switchTo?: boolean): Promise<DocumentSummary>;
+  switchDoc(docId: string): Promise<void>;
+  isStandalone?(): boolean;
+  isDirty?(): boolean;
+}
+
 async function describe({ type, definition, entity }: Args) {
   const resp = await fetch('/api/v1/schema');
   if (!resp.ok) throw Error(resp.statusText);
@@ -50,7 +59,7 @@ export interface AgentBridge {
 }
 
 // One implementation for native WebMCP and same-tab automation in older browsers.
-// Permission belongs to this tab and document. Never infer it from human edit mode.
+// Permission belongs to this tab (and current document in server mode). Never infer it from human edit mode.
 export function connectAgent(
   handle: BimboSdkHandle,
   ui: { agent: HTMLButtonElement; agentPanel: HTMLElement },
@@ -59,15 +68,25 @@ export function connectAgent(
   view: () => Args,
   notify: (message: string) => void,
   name: (id: string) => string,
+  host?: AgentHost,
 ) {
   const b = handle.sdk;
   const tools: Tool[] = [];
-  let allowed: string | null = null;
+  // In server mode, string scopes permission to one docId (or true when no doc is open yet).
+  // In standalone single-file HTML mode, true scopes permission to the local in-memory file session.
+  let allowed: string | boolean | null = null;
+  let preserveOnSwitch = false;
   let latest = -1;
   let version = 0;
   let native = false;
-  const writable = () =>
-    !!allowed && allowed === b.docId() && ready() && !document.querySelector('dialog[open]');
+  const isStandalone = () => host?.isStandalone?.() ?? false;
+  const hasPermission = () => {
+    if (!allowed) return false;
+    if (allowed === true) return true;
+    return allowed === b.docId();
+  };
+  const writable = () => hasPermission() && ready() && !document.querySelector('dialog[open]');
+  const writableForDocMgmt = () => hasPermission() && !document.querySelector('dialog[open]');
   const allow = el('button', 'btn');
   const status = el('div', 'summary-line');
   const hint = el('div', 'summary-line');
@@ -75,26 +94,35 @@ export function connectAgent(
   const undo = el('button', 'btn', t('Undo agent change'));
   ui.agentPanel.append(status, hint, allow, log, undo);
   function paint() {
-    ui.agent.setAttribute('aria-pressed', String(!!allowed));
-    ui.agent.title = 'WebMCP · ' + (allowed ? t('Agent can edit this project') : t('Agent access'));
-    allow.textContent = allowed ? t('Stop agent editing') : t('Allow agent editing');
-    allow.disabled = !b.docId();
-    allow.classList.toggle('primary-action', !allowed);
+    const active = hasPermission();
+    ui.agent.setAttribute('aria-pressed', String(active));
+    ui.agent.title = 'WebMCP · ' + (active ? t('Agent can edit this project') : t('Agent access'));
+    allow.textContent = active ? t('Stop agent editing') : t('Allow agent editing');
+    allow.disabled = false;
+    allow.classList.toggle('primary-action', !active);
     status.textContent =
       (native ? 'WebMCP' : t('Browser SDK only')) +
       ' · ' +
-      (allowed ? t('Editing enabled') : t('Read only')) +
+      (active ? t('Editing enabled') : t('Read only')) +
       ' · ' +
       (b.docId() ?? '—');
     hint.textContent =
       (!native ? t('Native WebMCP is unavailable. Use window.bimbo.agent in this tab.') + ' ' : '') +
-      t('Edits are saved immediately. Access ends when you switch projects or reload this tab.');
+      (isStandalone()
+        ? t('Changes stay in memory until you save the HTML file (Cmd/Ctrl+S).')
+        : t('Edits are saved immediately. Access ends when you switch projects or reload this tab.'));
     plugins.refresh();
     undo.hidden = latest < 0;
     undo.disabled = !ready() || latest !== b.revision();
   }
   allow.onclick = () => {
-    allowed = allowed ? null : b.docId();
+    if (hasPermission()) {
+      allowed = null;
+    } else if (isStandalone() || !b.docId()) {
+      allowed = true;
+    } else {
+      allowed = b.docId();
+    }
     paint();
   };
   function guard(input: Args) {
@@ -190,8 +218,19 @@ export function connectAgent(
     });
   }
   add(
+    'guide',
+    'Read built-in BIMbo format documentation, coordinate conventions (Z-up meters), entity hierarchy, geometry shapes (Region2/Curve2/MassForm/VerticalSpan), incremental multi-step workflow, and runnable JSON examples. Call this first when working without access to the source repo.',
+    {
+      topic: {
+        enum: ['all', 'overview', 'workflow', 'geometry', 'intents', 'patch', 'examples'],
+      },
+    },
+    [],
+    ({ topic }) => getAgentGuide(typeof topic === 'string' ? topic : 'all'),
+  );
+  add(
     'context',
-    'Read visible BIM project, revision, selection, tools, measurement and view. Read before editing.',
+    'Read active BIM project, revision, available documents, write permission, selection, tools, and view state. Read before editing. You do NOT need to build or edit everything in one transaction — prefer small incremental commits and call bimbo_guide for format documentation.',
     {},
     [],
     () => ({
@@ -199,33 +238,116 @@ export function connectAgent(
       revision: b.revision(),
       ready: ready(),
       writable: writable(),
+      canCreateDoc: writableForDocMgmt(),
+      standalone: isStandalone(),
+      dirty: host?.isDirty?.() ?? false,
+      docs: host?.listDocs() ?? [],
       selection: b.getSelection(),
       storey: b.getActiveStorey(),
       tool: b.getActiveTool(),
+      guideHint: 'Call bimbo_guide() for BIMbo format reference, geometry shapes, and incremental examples.',
       ...view(),
     }),
   );
   add(
+    'list_docs',
+    'List all BIM documents loaded in this workspace/file with IDs, names, revisions, and entity counts.',
+    {},
+    [],
+    async () => {
+      const docs = await listDocs();
+      return { activeDocId: b.docId(), docs };
+    },
+  );
+  add(
+    'create_doc',
+    'Create a new empty BIM document from scratch (initialized with root Site "site:main" at revision 0) and optionally switch to it. After creating, build the model incrementally across multiple small bimbo_commit calls (catalog types -> building/storeys -> walls/slabs/masses -> openings/spaces -> MEP/site) rather than one giant transaction.',
+    {
+      name: str,
+      id: str,
+      switchTo: { type: 'boolean' },
+    },
+    ['name'],
+    async (input) => {
+      if (!writableForDocMgmt())
+        throw Error('Agent editing is off or paused. Only the user can enable it in WebMCP.');
+      if (!host) throw Error('Document creation is unavailable in this host.');
+      const docName = String(input.name);
+      const docId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined;
+      const switchTo = input.switchTo !== false;
+      preserveOnSwitch = true;
+      try {
+        const created = await host.createDoc(docName, docId, switchTo);
+        if (switchTo && allowed !== true) allowed = created.id;
+        paint();
+        notify('WebMCP · ' + t('New project') + ' · ' + created.id);
+        return {
+          docId: created.id,
+          name: created.name,
+          revision: created.revision,
+          rootSiteId: 'site:main',
+          switched: switchTo,
+          nextStep:
+            'Now commit incrementally using bimbo_commit (baseRevision: 0): first catalog materials/types, then building & storeys, then geometry level by level. Call bimbo_guide({ topic: "examples" }) for runnable examples.',
+        };
+      } finally {
+        preserveOnSwitch = false;
+      }
+    },
+    false,
+  );
+  add(
+    'switch_doc',
+    'Switch the active document shown in the viewer to another existing document ID from bimbo_list_docs.',
+    { docId: str },
+    ['docId'],
+    async ({ docId }) => {
+      if (!host) throw Error('Document switching is unavailable in this host.');
+      const target = String(docId);
+      const docs = await listDocs();
+      if (!docs.some((d) => d.id === target)) throw Error('Document not found: ' + target);
+      const keep = isStandalone() && hasPermission();
+      preserveOnSwitch = keep;
+      try {
+        await host.switchDoc(target);
+        paint();
+      } finally {
+        preserveOnSwitch = false;
+      }
+      return {
+        docId: b.docId(),
+        revision: b.revision(),
+        ready: ready(),
+        writable: writable(),
+      };
+    },
+    false,
+  );
+  add(
     'schema',
-    'List supported intents or get one by type. Request a referenced definition by name. Set entity=true for patch entity schemas.',
+    'List all supported intent types and shared definitions, or inspect one exact schema by type or definition name. Set entity=true to inspect raw canonical Entity schemas for bimbo_patch. Pair with bimbo_guide for conventions and examples.',
     { type: str, definition: str, entity: { type: 'boolean' } },
     [],
     describe,
   );
   add(
     'query',
-    'Find entities in the current document. Filter by types (PascalCase array), storeyId, parentId, nameContains, offset, limit, compact. Defaults to 50 compact rows.',
+    'Find entities in the current document. Filter by types (PascalCase array), storeyId, parentId, nameContains, asOfPhaseId, offset, limit, compact. Defaults to 50 compact rows.',
     { filter: obj },
     [],
     ({ filter }) => b.query({ compact: true, limit: 50, ...(filter as Args) }),
   );
-  add('inspect', 'Read a full entity with relationships and bounds.', { id: str }, ['id'], ({ id }) =>
-    b.inspect(String(id)),
+  add(
+    'inspect',
+    'Read one full canonical entity with its parent, children, type, instances, and bounds. Always call this before replacing an entity with bimbo_patch.',
+    { id: str },
+    ['id'],
+    ({ id }) => b.inspect(String(id)),
   );
   add(
     'report',
-    'Read diagnostics, clashes, coordination or quantities for the current model.',
-    { report: { enum: ['checks', 'clashes', 'coordination', 'quantities'] } },
+    'Read soft diagnostics (checks), 3D clashes, room/MEP coordination, quantities, or building norms for the current model.',
+    { report: { enum: ['checks', 'clashes', 'coordination', 'quantities', 'norms'] } },
     ['report'],
     ({ report }) => {
       if (!b.docId()) throw Error('No document');
@@ -238,6 +360,8 @@ export function connectAgent(
           return b.coordination();
         case 'quantities':
           return b.quantities();
+        case 'norms':
+          return getNorms(b.docId()!);
         default:
           throw Error('Unknown report');
       }
@@ -245,7 +369,7 @@ export function connectAgent(
   );
   add(
     'plan',
-    'Validate a proposed intent or batch without writing. Generated IDs are provisional.',
+    'Dry-run validate and compile a proposed intent or small batch without writing. Use before complex commits to verify geometry and diagnostics.',
     { ...base, intent: obj },
     [...expect, 'intent'],
     async (input) => {
@@ -258,7 +382,7 @@ export function connectAgent(
   );
   add(
     'commit',
-    'Commit one BIM intent or {type:"batch",items:[{intent:...}]} in one revision. Supply current docId, baseRevision and unique requestId. Use bimbo_schema for fields.',
+    'Commit one BIM intent or a small batch {type:"batch",items:[{as?:"$ref",intent:{...}}]} as a new revision. IMPORTANT: You do NOT have to build or change the whole model in one transaction — prefer sequential small commits (e.g. catalog -> structure/storeys -> one floor/system at a time), passing the returned revision as the next baseRevision with a fresh unique requestId. Use bimbo_guide and bimbo_schema for exact fields.',
     { ...edit, intent: obj },
     [...write, 'intent'],
     (input) => change(Change.Intent, input),
@@ -266,7 +390,7 @@ export function connectAgent(
   );
   add(
     'patch',
-    'Apply full entities atomically. Use replaceEntities with entities keyed by ID or deleteEntities with ids. Never supply partial entities. Use a unique requestId.',
+    'Apply full canonical entities atomically via replaceEntities (map of id -> COMPLETE entity) or deleteEntities (ids). Never send partial entities (inspect first!). Prefer small focused patches over one giant transaction; pass current docId, baseRevision, and unique requestId.',
     {
       ...edit,
       ops: {
@@ -290,7 +414,7 @@ export function connectAgent(
   for (const kind of [Change.Undo, Change.Redo]) {
     add(
       kind,
-      kind + ' the latest project change, including edits by others. Check revision and user intent first.',
+      kind + ' the latest project change (creates a new append-only revision). Check revision and user intent first.',
       edit,
       write,
       (input) => change(kind, input),
@@ -327,7 +451,9 @@ export function connectAgent(
     reset() {
       plugins.reset();
       version++;
-      allowed = null;
+      if (!preserveOnSwitch) {
+        allowed = null;
+      }
       latest = -1;
       log.replaceChildren();
       paint();

@@ -272,8 +272,8 @@ export function createBimboSdk(ctx: BimboSdkContext): BimboSdkHandle {
         };
         if (plan.patch.baseRevision !== base || id !== ctx.getDocId()) throw Error(tx('Model changed. Select again.'));
         if (plan.spaceChanges?.length) {
-          const changes = plan.spaceChanges.map(r => `${r.name} (${r.id})  ${r.beforeM2.toFixed(2)} → ${r.afterM2.toFixed(2)} м²`);
-          if (!await sdk.review('Изменятся границы помещений', changes.join(' · '))) throw Error('Изменение отменено');
+          const changes = plan.spaceChanges.map(r => `${r.name} (${r.id})  ${r.beforeM2.toFixed(2)} → ${r.afterM2.toFixed(2)} ${tx('m²')}`);
+          if (!await sdk.review(tx('Room boundaries will change'), changes.join(' · '))) throw Error(tx('Change cancelled'));
         }
         if (id !== ctx.getDocId() || base !== ctx.getRevision() || !writable()) throw Error(tx('Model changed. Select again.'));
       }

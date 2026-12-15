@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bimbo_schema::{
@@ -145,10 +147,17 @@ pub trait DocumentStore: Send {
 }
 
 pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
 }
 
 pub(crate) fn resolve_doc_id(doc_id: Option<String>) -> Result<String, EngineError> {
@@ -243,11 +252,31 @@ pub struct MemoryStore {
     docs: BTreeMap<String, MemoryDocument>,
     processed_requests: BTreeMap<String, ProcessedRequestRecord>,
     assets: BTreeMap<String, AssetBlob>,
+    clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
 impl MemoryStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_clock(clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::default()
+        }
+    }
+
+    fn clock_ms(clock: &Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> i64 {
+        if let Some(clock) = clock {
+            clock()
+        } else {
+            now_ms()
+        }
+    }
+
+    fn current_ms(&self) -> i64 {
+        Self::clock_ms(&self.clock)
     }
 
     fn check_idempotency(
@@ -288,7 +317,7 @@ impl DocumentStore for MemoryStore {
         }
         let snapshot = BimboModel::empty_site("site:main", &clean_name);
         validate_model(&snapshot).map_err(EngineError::Validation)?;
-        let ts = now_ms();
+        let ts = self.current_ms();
         let summary = DocumentSummary {
             id: id.clone(),
             name: clean_name,
@@ -339,7 +368,7 @@ impl DocumentStore for MemoryStore {
             .root_site()
             .map(|s| s.name.clone())
             .unwrap_or_else(|| id.clone());
-        let ts = now_ms();
+        let ts = self.current_ms();
         let summary = DocumentSummary {
             id: id.clone(),
             name,
@@ -424,7 +453,7 @@ impl DocumentStore for MemoryStore {
             next.revision,
         );
         let actor = normalize_actor(&meta.actor);
-        let ts = now_ms();
+        let ts = Self::clock_ms(&self.clock);
 
         doc.undo_stack.push(next.revision);
         doc.redo_stack.clear();
@@ -663,7 +692,7 @@ impl MemoryStore {
         }
 
         let clean_actor = normalize_actor(actor);
-        let ts = now_ms();
+        let ts = Self::clock_ms(&self.clock);
         let record = RevisionRecord {
             doc_id: doc_id.to_owned(),
             revision: next.revision,

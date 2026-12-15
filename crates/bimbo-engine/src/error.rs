@@ -35,6 +35,7 @@ impl From<serde_json::Error> for EngineError {
     }
 }
 
+#[cfg(feature = "sqlite")]
 impl From<rusqlite::Error> for EngineError {
     fn from(err: rusqlite::Error) -> Self {
         Self::Storage(err.to_string())

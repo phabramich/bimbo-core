@@ -1,7 +1,9 @@
 import {connectAgent} from './webmcp';
+import { getStandaloneHost } from './standaloneHost';
 import { createPlugins } from './plugins';
 import {sections} from './sections';
-import {language,t as tx} from './i18n';
+import {englishOnly,language,t as tx} from './i18n';
+if (!englishOnly) void import('./style-ru.css');
 import './style.css';
 import { savedViews } from './views';
 import { properties } from './properties';
@@ -126,19 +128,33 @@ function formatPoint(pt: [number, number, number]): string {
   return `[${pt[0].toFixed(2)}, ${pt[1].toFixed(2)}, ${pt[2].toFixed(2)}]`;
 }
 
-function bootstrap(): void {
+function replaceUrl(next: string | URL): void {
+  try {
+    window.history.replaceState(window.history.state, '', next);
+  } catch {
+    // file:// origins in some browsers disallow history.replaceState with query strings
+  }
+}
+
+export function bootstrap(): void {
   const root = document.getElementById('app');
   if (!root) return;
+  const standaloneHost = getStandaloneHost();
   const ui = buildShell(root);
 
   let toastTimer: number | null = null;
   let refreshTimer: number | null = null;
   let refreshInFlight: Promise<void> | null = null;
   let requestedRevision = 0;
+  let wsKnownRevision = 0;
   let generation = 0;
+  let syncSeq = 0;
   let refreshQueued = false;
   let activeRenderRevision: number | null = null;
   let activeRenderOptionsKey: string | null = null;
+  let hydratePromise: Promise<void> = Promise.resolve();
+  let clashesLoadedRevision: number | null = null;
+  let clashSeq = 0;
 
   let updateFactoryBridge = () => {};
 
@@ -213,6 +229,7 @@ function bootstrap(): void {
   ui.viewBar.append(schedules.context);
   ui.treeHdr.append(schedules.tabs);
   async function design(entity?: string) {
+    if (englishOnly) return;
     const doc=state.docId,rev=state.revision;
     if (!doc) return;
     const {openDesign}=await import('./design');
@@ -221,7 +238,7 @@ function bootstrap(): void {
         const result=await fetch('/api/v1/docs/'+encodeURIComponent(doc)+'/design',{
           method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)
         });
-        if(!result.ok)throw Error((await result.json()).message??'Снимок недоступен');
+        if(!result.ok)throw Error((await result.json()).message??tx('Snapshot unavailable'));
         return result.json();
       },
       select:async id=>{
@@ -235,10 +252,12 @@ function bootstrap(): void {
       }
     });
   }
-  const analysis=button('Анализ модели',()=>void design());
-  analysis.classList.add('btn','design-open');
-  ui.treeHdr.after(analysis);
-  ui.clashesHost.before(button('Планы, вертикали и ведомости',()=>void design()));
+  if (!englishOnly) {
+    const analysis=button(tx('Model analysis'),()=>void design());
+    analysis.classList.add('btn','design-open');
+    ui.treeHdr.after(analysis);
+    ui.clashesHost.before(button(tx('Plans, stacks and schedules'),()=>void design()));
+  }
   ui.treeSec.insertBefore(schedules.controls, ui.treeHost);
   const cuts = sections(ui.sections,ui.sectionButton,viewport,() => updateView());
   for(const [mode,button] of ui.modesByView) button.onclick=()=>{
@@ -308,6 +327,7 @@ function bootstrap(): void {
         set: (v) => {
           state.showClashes = v;
           viewport.setShowClashes(v);
+          if (v) void loadClashes();
         },
         needsPlanReload: false,
       },
@@ -534,7 +554,7 @@ function bootstrap(): void {
       ui.inspectorHost.append(title);
       if (state.summary) {
         const counts = [state.summary.buildings.length, collectAllStoreys(state.summary).length, rooms.length]
-          .map((n, i) => language==='ru' ? ['Зданий','Этажей','Помещений'][i]+' '+n : n + ' ' + ['building', 'storey', 'room'][i] + (n === 1 ? '' : 's'));
+          .map((n, i) => !englishOnly && language==='ru' ? ['Зданий','Этажей','Помещений'][i]+' '+n : n + ' ' + ['building', 'storey', 'room'][i] + (n === 1 ? '' : 's'));
         const open = systems.reduce((total, s) => total + s.openEndIds.length, 0);
         ui.inspectorHost.append(el('div', 'summary-line', counts.join(' · ')));
         const programs = new Map<string, number>();
@@ -700,13 +720,13 @@ function bootstrap(): void {
       }
     }
     ui.inspectorHost.append(header);
-    ui.inspectorHost.append(button('Связи элемента',()=>void design(entity.id)));
+    if (!englishOnly) ui.inspectorHost.append(button(tx('Element links'),()=>void design(entity.id)));
     const canChange=editing && sdkHandle?.sdk.getActiveTool()==='select';
     const row=canChange && entity.type!=='Site'?el('div','edit-row'):null;
     if(row)ui.inspectorHost.append(row);
     if(row && entity.type==='Space'){
       const bound=Array.isArray(entity.boundaryWalls)&&entity.boundaryWalls.length>0;
-      row.append(button(bound?'Отвязать стены':'Привязать к стенам',async()=>{
+      row.append(button(bound?tx('Unbind walls'):tx('Bind to walls'),async()=>{
         const sdk=sdkHandle?.sdk;
         if(!sdk)return;
         const rev=sdk.revision(),doc=sdk.docId();
@@ -714,8 +734,8 @@ function bootstrap(): void {
         try{
           const plan=await sdk.plan(intent) as {patch:{baseRevision:number;ops:{entities?:Record<string,{boundaryWalls?:{wallId:string}[]}>}[]}};
           const walls=plan.patch.ops.flatMap(op=>op.entities?.[entity.id]?.boundaryWalls??[]);
-          if(sdk.docId()!==doc||plan.patch.baseRevision!==rev||sdk.revision()!==rev)throw Error('Модель изменилась');
-          if(await sdk.review(bound?'Снять привязку?':'Привязать границы?',bound?'Текущий контур сохранится.':'Стены · '+walls.map(w=>name(w.wallId)).join(', ')))await sdk.commit(intent);
+          if(sdk.docId()!==doc||plan.patch.baseRevision!==rev||sdk.revision()!==rev)throw Error(tx('Model changed'));
+          if(await sdk.review(bound?tx('Unbind boundaries?'):tx('Bind boundaries?'),bound?tx('Current outline will be preserved.'):tx('Walls · ')+walls.map(w=>name(w.wallId)).join(', ')))await sdk.commit(intent);
         }catch(e){sdk.showStatus(String(e));if(row.isConnected)row.after(el('div','summary-line',String(e)))}
       }));
     }
@@ -863,10 +883,10 @@ function bootstrap(): void {
       for (const item of state.diagnostics ?? []) {
         const row = el('div', 'issue');
         const issueTitle = item.code.replaceAll('_', ' ');
-        const description = language === 'ru' && item.code === 'MEP_OPEN_FREE_END'
-          ? 'Нет заглушки или подключения к оборудованию.'
-          : language === 'ru' && item.code === 'DOOR_SWING_BLOCKED'
-            ? 'Траектория открывания двери пересекает предмет. Проверьте зазор на плане.'
+        const description = !englishOnly && language === 'ru' && item.code === 'MEP_OPEN_FREE_END'
+          ? tx('No cap or equipment connection.')
+          : !englishOnly && language === 'ru' && item.code === 'DOOR_SWING_BLOCKED'
+            ? tx('Door swing overlaps an item. Check the clearance on plan.')
             : item.message;
         row.append(el('strong', '', tx(issueTitle)), el('div', '', description));
         row.title = item.code + ' · ' + item.message;
@@ -962,6 +982,25 @@ function bootstrap(): void {
 
   let inspectSeq = 0;
   let allClashes: ClashReport[] = [];
+  const loadClashes = async (force = false) => {
+    const { docId, revision } = state;
+    if (!docId || (!state.showClashes && (ui.panel() !== Panel.Checks || modelChecks))) return;
+    if (!force && clashesLoadedRevision === revision) return;
+    const seq = ++clashSeq;
+    try {
+      const resp = await getClashes(docId);
+      if (seq === clashSeq && docId === state.docId && resp.revision === state.revision) {
+        clashesLoadedRevision = resp.revision;
+        allClashes = resp.clashes;
+        updateView();
+      }
+    } catch (error) {
+      if (seq === clashSeq) showToast(String(error));
+    }
+  };
+  ui.clashesHost.addEventListener('panelopen', () => {
+    void loadClashes();
+  });
   let checkSeq = 0;
   const loadChecks = async () => {
     const { docId, revision } = state;
@@ -982,6 +1021,7 @@ function bootstrap(): void {
       modelChecks=index===1;
       for(const tab of ui.checkButtons) tab.setAttribute('aria-pressed',String(tab===button));
       renderClashes();
+      void loadClashes();
       void loadChecks();
     };
   }
@@ -1045,6 +1085,8 @@ function bootstrap(): void {
       if (state.docId !== doc || state.storeyFilter || activeRenderRevision === null || ui.explode.disabled)
         return;
     }
+    await hydratePromise;
+    if (state.docId !== doc || ui.explode.disabled) return;
     spread = { pose, floor, layout: makeLayout() };
     setCameraUi('orthographic');
     updateView();
@@ -1168,9 +1210,12 @@ function bootstrap(): void {
     if (!state.docId) return;
     const docId = state.docId;
     const version = generation;
+    const mySync = ++syncSeq;
     const opts = options();
     const key = JSON.stringify(opts);
-    const current = () => version === generation && state.docId === docId && key === JSON.stringify(options());
+    const current = () =>
+      version === generation && state.docId === docId && key === JSON.stringify(options());
+    const isLatestSync = () => current() && mySync === syncSeq;
     const base = activeRenderOptionsKey === key ? activeRenderRevision : null;
     const fetchPlan = async (): Promise<RenderPlan> => {
       if (base !== null && (requestedRevision > base || assumeModelChanged)) {
@@ -1185,22 +1230,13 @@ function bootstrap(): void {
       return loadRenderPlanFast(docId, opts);
     };
     try {
-      const [summary, phases, entities, clashes, quantities, report, plan] = await Promise.all([
-        getSummary(docId), queryPhases(docId), queryAllCompactEntities(docId, opts.phaseId),
-        getClashes(docId), getQuantities(docId, opts.phaseId),
-        getCoordination(docId, opts.phaseId).catch(error => {
-          if (current()) showToast(tx('Schedules unavailable · ') + error.message);
-          return null;
-        }),
-        fetchPlan(),
-      ]);
+      // Phase 1 (critical path for first 3D frame): fetch ONLY summary + render plan.
+      const [summary, plan] = await Promise.all([getSummary(docId), fetchPlan()]);
       if (!current()) return;
-      const revisions = [summary, quantities, report, phases, entities, clashes];
-      if (revisions.some(item => item?.revision !== undefined && item.revision !== plan.revision)) {
+      if (summary.revision !== plan.revision) {
         throw new RevisionChanged();
       }
       state.summary = summary;
-      state.phases = phases.items;
       renderStoreyAndPhaseFilters();
       if (!current()) {
         refreshQueued = true;
@@ -1218,53 +1254,146 @@ function bootstrap(): void {
       activeRenderOptionsKey = key;
       activeRenderRevision = plan.revision;
 
-      if (state.revision !== plan.revision && sdkHandle?.sdk.getActiveTool() === 'tape' && viewport.measurement) {
+      if (
+        state.revision !== plan.revision &&
+        sdkHandle?.sdk.getActiveTool() === 'tape' &&
+        viewport.measurement
+      ) {
         sdkHandle.sdk.setActiveTool('select');
         showToast(tx('Model changed. Measure again on the current revision.'));
       }
       state.revision = plan.revision;
+      state.diagnostics = null;
       agent.paint();
       requestedRevision = Math.max(requestedRevision, plan.revision);
-      state.entities = entities.items;
-      names.clear();
-      for (const entity of entities.items) names.set(entity.id, entity.name);
-      allClashes = clashes.clashes;
-      state.quantities = quantities;
-      state.diagnostics = null;
-      schedules.load(report ?? emptyReport());
-      if (!report || (!report.systems.length && schedules.tab === Tab.Systems && schedules.mode === View.Model)) {
-        schedules.tab = report?.rooms.length ? Tab.Rooms : report?.equipment.length ? Tab.Equipment : Tab.Tree;
-      }
       ui.revBadge.textContent = tx('Revision ') + plan.revision;
       updateFactoryBridge();
-      document.title = summary.name + ' · BIMbo';
+      if (standaloneHost && !standaloneHost.initialTitle && summary.name) {
+        standaloneHost.setTitle(summary.name);
+      }
+      syncWindowTitle();
       ui.empty.hidden = Object.keys(summary.countsByType).length > 1;
       ui.visualize.disabled = !ui.empty.hidden;
-      const levels=collectAllStoreys(summary);
+      const levels = collectAllStoreys(summary);
       ui.edition.disabled = ui.visualize.disabled || !levels.length;
-      ui.explode.disabled = ui.edition.disabled || new Set(levels.map(s=>s.elevation)).size<2;
+      ui.explode.disabled = ui.edition.disabled || new Set(levels.map((s) => s.elevation)).size < 2;
       if (spread) {
-        if(ui.explode.disabled)assemble(false);
-        else spread.layout=makeLayout();
+        if (ui.explode.disabled) assemble(false);
+        else spread.layout = makeLayout();
       }
       if (!ui.empty.hidden) emptyWorkspace(true);
-      ui.planRoom.disabled = ui.room.disabled = !collectAllStoreys(summary).length;
+      ui.planRoom.disabled = ui.room.disabled = !levels.length;
       menu.refresh();
-      renderQuantities();
       updateView();
       void loadChecks();
+      void loadClashes(true);
       if (ui.svgBackdrop.classList.contains('open')) openSvgModal(ui.svgStoreySelect.value);
-      const selected = state.selectedEntityId;
-      if (selected && !names.has(selected)) {
-        void selectEntity(null);
-      } else if (selected) {
-        const seq = ++inspectSeq;
-        const inspected = await inspectEntity(docId, selected).catch(() => null);
-        if (current() && seq === inspectSeq) {
-          state.inspected = inspected;
-          renderInspector();
+
+      if (plan.revision < wsKnownRevision) {
+        requestedRevision = Math.max(requestedRevision, wsKnownRevision);
+        scheduleDebouncedRefresh();
+      }
+
+      // Phase 2 (non-blocking background hydrate AFTER first 3D frame).
+      const handleHydrateError = (err: unknown, label: string) => {
+        if (!isLatestSync()) return;
+        if (err instanceof RevisionChanged) {
+          requestedRevision = Math.max(requestedRevision, state.revision + 1);
+          scheduleDebouncedRefresh();
+        } else {
+          console.warn(`${label} failed`, err);
         }
-      } else renderInspector();
+      };
+
+      const hydrateFast = Promise.all([
+        queryPhases(docId),
+        getQuantities(docId, opts.phaseId),
+        getCoordination(docId, opts.phaseId).catch((error) => {
+          if (isLatestSync()) showToast(tx('Schedules unavailable · ') + error.message);
+          return null;
+        }),
+      ])
+        .then(([phases, quantities, report]) => {
+          if (!isLatestSync()) return;
+          const revs = [phases.revision, quantities.revision, report?.revision];
+          if (revs.some((r) => r !== undefined && r !== plan.revision)) {
+            const maxRev = Math.max(...revs.filter((r): r is number => typeof r === 'number'));
+            if (maxRev > plan.revision) {
+              requestedRevision = Math.max(requestedRevision, maxRev);
+              scheduleDebouncedRefresh();
+            } else {
+              throw new RevisionChanged();
+            }
+            return;
+          }
+          state.phases = phases.items;
+          state.quantities = quantities;
+          schedules.load(report ?? emptyReport());
+          if (
+            !report ||
+            (!report.systems.length && schedules.tab === Tab.Systems && schedules.mode === View.Model)
+          ) {
+            schedules.tab = report?.rooms.length
+              ? Tab.Rooms
+              : report?.equipment.length
+                ? Tab.Equipment
+                : Tab.Tree;
+          }
+          if (spread) {
+            spread.layout = makeLayout();
+          }
+          renderStoreyAndPhaseFilters();
+          renderQuantities();
+          updateView();
+          renderInspector();
+        })
+        .catch((err) => handleHydrateError(err, 'Background metadata hydrate'));
+
+      const hydrateEntities = queryAllCompactEntities(docId, opts.phaseId)
+        .then((entities) => {
+          if (!isLatestSync()) return;
+          if (entities.revision !== plan.revision) {
+            if (entities.revision > plan.revision) {
+              requestedRevision = Math.max(requestedRevision, entities.revision);
+              scheduleDebouncedRefresh();
+            } else {
+              throw new RevisionChanged();
+            }
+            return;
+          }
+          state.entities = entities.items;
+          names.clear();
+          for (const entity of entities.items) names.set(entity.id, entity.name);
+          if (spread) {
+            spread.layout = makeLayout();
+          }
+          menu.refresh();
+          const selected = state.selectedEntityId;
+          if (selected && !names.has(selected)) {
+            void selectEntity(null);
+          } else {
+            updateView();
+            renderInspector();
+          }
+        })
+        .catch((err) => handleHydrateError(err, 'Background entities hydrate'));
+
+      hydratePromise = Promise.all([hydrateFast, hydrateEntities]).then(() => undefined);
+
+      if (state.selectedEntityId) {
+        const selected = state.selectedEntityId;
+        const seq = ++inspectSeq;
+        void inspectEntity(docId, selected)
+          .then((inspected) => {
+            if (isLatestSync() && seq === inspectSeq && state.selectedEntityId === selected) {
+              state.inspected = inspected;
+              renderInspector();
+            }
+          })
+          .catch(() => {});
+      } else {
+        renderInspector();
+      }
     } catch (err) {
       if (!current()) return;
       if (err instanceof RevisionChanged) {
@@ -1286,13 +1415,51 @@ function bootstrap(): void {
     }, 100);
   };
 
+  const syncWindowTitle = () => {
+    const base = state.summary?.name || standaloneHost?.initialTitle || 'BIMbo';
+    const title = base === 'BIMbo' ? 'BIMbo' : base + ' · BIMbo';
+    document.title = standaloneHost?.isDirty() ? '● ' + title : title;
+  };
+  const syncSaveButton = (dirty: boolean) => {
+    ui.saveHtml.classList.toggle('dirty', dirty);
+    ui.saveHtml.title = dirty
+      ? tx('Unsaved changes · Save HTML (Cmd/Ctrl+S)')
+      : tx('Save updated self-contained HTML (Cmd/Ctrl+S)');
+  };
+  let savingHtml = false;
+  const triggerSaveHtml = async (saveAs = false) => {
+    if (!standaloneHost || savingHtml) return;
+    savingHtml = true;
+    try {
+      const result = await standaloneHost.save({ saveAs });
+      if (result.saved) {
+        showToast(tx('Saved') + (result.filename ? ' · ' + result.filename : ''));
+      }
+    } catch (err) {
+      showToast(
+        `${tx('Failed to save HTML')} · ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      savingHtml = false;
+    }
+  };
+  if (standaloneHost) {
+    ui.saveHtml.onclick = () => void triggerSaveHtml(false);
+    ui.saveMenu.onclick = () => void triggerSaveHtml(false);
+    ui.saveCopy.onclick = () => void triggerSaveHtml(true);
+    syncSaveButton(standaloneHost.isDirty());
+    syncWindowTitle();
+  }
+
   const wsClient = new BimboWsClient({
     onStatusChange: (status) => {
       state.wsStatus = status;
       ui.wsDot.className = `ws-dot ${status}`;
       ui.wsLabel.textContent =
         status === 'connected'
-          ? tx('Connected')
+          ? standaloneHost
+            ? tx('Local file')
+            : tx('Connected')
           : status === 'connecting'
             ? tx('Connecting')
             : tx('Offline');
@@ -1300,7 +1467,11 @@ function bootstrap(): void {
     },
     onSnapshot: (docId, revision) => {
       if (docId !== state.docId || revision === activeRenderRevision) return;
-      if(refreshInFlight && revision <= requestedRevision) return;
+      if (refreshInFlight && activeRenderRevision === null) {
+        wsKnownRevision = Math.max(wsKnownRevision, revision);
+        return;
+      }
+      if (refreshInFlight && revision <= requestedRevision) return;
       requestedRevision = Math.max(requestedRevision, revision);
       scheduleDebouncedRefresh();
     },
@@ -1312,6 +1483,8 @@ function bootstrap(): void {
     onResyncRequired: (docId, revision) => {
       if (docId !== state.docId) return;
       ++generation;
+      wsKnownRevision = 0;
+      clashesLoadedRevision = null;
       requestedRevision = Math.max(requestedRevision, revision);
       activeRenderRevision = null;
       activeRenderOptionsKey = null;
@@ -1328,7 +1501,12 @@ function bootstrap(): void {
     setEditing(false);
     local = { revision: -1, undo: 0, redo: 0 };
     ++generation;
+    ++syncSeq;
+    wsKnownRevision = 0;
+    clashesLoadedRevision = null;
+    hydratePromise = Promise.resolve();
     state.docId = nextDocId;
+    standaloneHost?.setActiveDocId(nextDocId);
     if (fRepo && fBranch) updateFactoryBridge();
     agent.reset();
     ui.visualize.disabled = true;
@@ -1338,7 +1516,7 @@ function bootstrap(): void {
     const url = new URL(location.href);
     if (nextDocId) url.searchParams.set('doc', nextDocId);
     else url.searchParams.delete('doc');
-    window.history.replaceState(window.history.state,'',url);
+    replaceUrl(url);
     ui.planRoom.disabled = ui.room.disabled = true;
     ++inspectSeq;
     ++planSeq;
@@ -1391,7 +1569,7 @@ function bootstrap(): void {
       state.docs = docs;
       renderDocSelect();
       const params = new URLSearchParams(location.search);
-      const requested = params.get('doc');
+      const requested = params.get('doc') ?? standaloneHost?.initialActiveDocId ?? null;
       const first = docs.find(doc => doc.id === requested) ?? docs[0];
       if (!state.docId && first) {
         await switchDocument(first.id);
@@ -1402,11 +1580,13 @@ function bootstrap(): void {
             const system = params.get('system');
             const url = new URL(location.href);
             for (const key of ['view', 'level', 'system']) url.searchParams.delete(key);
-            window.history.replaceState(window.history.state, '', url);
+            replaceUrl(url);
             if (storey && collectAllStoreys(state.summary).some(s => s.id === storey)) {
               state.storeyFilter = storey;
               await refreshActiveDocument();
             }
+            if (state.docId !== first.id) return;
+            await hydratePromise;
             if (state.docId !== first.id) return;
             if (params.get('view') === 'structure') {
               schedules.view.value = View.Structure;
@@ -1423,7 +1603,7 @@ function bootstrap(): void {
             const url = new URL(location.href);
             url.searchParams.delete('spread');
             url.searchParams.delete('level');
-            window.history.replaceState(window.history.state, '', url);
+            replaceUrl(url);
             if (Number.isFinite(spacing) && spacing >= 0 && spacing <= 5) {
               await separate(spacing);
               if (storey && collectAllStoreys(state.summary).some(s => s.id === storey)) {
@@ -1437,12 +1617,15 @@ function bootstrap(): void {
               await openSvgModal(storey);
               const url = new URL(location.href);
               url.searchParams.delete('floor');
-              window.history.replaceState(window.history.state, '', url);
+              replaceUrl(url);
             }
           }
         }
       } else if (state.docId && !docs.some((d) => d.id === state.docId)) {
         await switchDocument(first ? first.id : null);
+      } else if (!state.docId && !first) {
+        emptyWorkspace(false);
+        ui.empty.hidden = false;
       }
     } catch (err) {
       showToast(
@@ -1695,6 +1878,8 @@ function bootstrap(): void {
       state.includeRebar = v.rebar;
       if (changed) await refreshActiveDocument();
       if (generation !== version) return;
+      await hydratePromise;
+      if (generation !== version) return;
       schedules.view.value = v.view;
       schedules.context.value = v.context;
       schedules.zoneId = v.zone;
@@ -1712,6 +1897,7 @@ function bootstrap(): void {
       }
       setCameraUi(v.pose.mode);
       updateView();
+      if (v.clashes) void loadClashes();
       viewport.restoreCamera(v.pose);
       if (
         v.storey !== state.storeyFilter ||
@@ -1795,7 +1981,7 @@ function bootstrap(): void {
 
     const doCreateBranch = async () => {
       const suggested = `feat/from-${fBranch.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
-      const name = window.prompt('Имя новой ветки от ' + fBranch, suggested)?.trim();
+      const name = window.prompt(tx('New branch name from ') + fBranch, suggested)?.trim();
       if (!name) return;
       try {
         const res = await fetch(`/factory/api/v1/repos/${encodeURIComponent(fRepo)}/branches`, {
@@ -1812,17 +1998,17 @@ function bootstrap(): void {
         nextUrl.searchParams.delete('mr');
         location.href = nextUrl.toString();
       } catch (err) {
-        showToast('Не удалось создать ветку · ' + (err instanceof Error ? err.message : String(err)));
+        showToast(tx('Failed to create branch · ') + (err instanceof Error ? err.message : String(err)));
       }
     };
 
     const doCommit = (expectedHeadCommit: string) => {
       const expectedRevision = state.revision;
-      const d = draft('Коммит в ' + fBranch, 'Закоммитить');
-      const message = d.text('Сообщение коммита', 'Правки из Studio');
+      const d = draft(tx('Commit to ') + fBranch, tx('Commit'));
+      const message = d.text(tx('Commit message'), tx('Edits from Studio'));
       d.open(async () => {
         if (state.docId !== factoryParams.get('doc') || state.revision !== expectedRevision)
-          throw Error('Модель изменилась. Откройте форму заново.');
+          throw Error(tx('Model changed. Reopen the form.'));
         const res = await fetch(`/factory/api/v1/repos/${encodeURIComponent(fRepo)}/branches/commit`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1832,10 +2018,10 @@ function bootstrap(): void {
         if (!res.ok) {
           const err = await res.json().catch(() => null);
           updateFactoryBridge();
-          throw Error(err?.message || 'Не удалось сохранить коммит. Код ' + res.status);
+          throw Error(err?.message || tx('Failed to save commit. Code ') + res.status);
         }
         updateFactoryBridge();
-        showToast(`Коммит сохранён в ${fBranch}`);
+        showToast(tx('Commit saved to ') + fBranch);
       });
       message.select();
     };
@@ -1848,14 +2034,14 @@ function bootstrap(): void {
       if (bridge.hidden) return;
       bridge.append(el('span', 'fb-branch', `${fRepo} · ${fBranch}`));
       if (fReadonly) {
-        bridge.append(el('span', 'fb-ro', 'Только чтение'));
-        const forkBtn = el('button', 'fb-btn primary', 'Создать ветку');
+        bridge.append(el('span', 'fb-ro', tx('Read-only')));
+        const forkBtn = el('button', 'fb-btn primary', tx('Create branch'));
         forkBtn.onclick = () => void doCreateBranch();
         bridge.append(forkBtn);
       } else {
-        const commitBtn = el('button', 'fb-btn', 'Закоммитить');
+        const commitBtn = el('button', 'fb-btn', tx('Commit'));
         commitBtn.disabled = true;
-        commitBtn.title = 'Проверяем изменения в рабочей копии…';
+        commitBtn.title = tx('Checking workspace changes…');
         bridge.append(commitBtn);
         // Revision numbers alone cannot distinguish a saved commit, undo
         // or a draft that was already present when Studio opened.
@@ -1867,7 +2053,7 @@ function bootstrap(): void {
             if (version !== bridgeVersion) return;
             const branch = branches.find(b => b.name === fBranch && b.workspaceDocId === state.docId);
             if (!branch || branch.protected || branch.dirty.liveRevision !== state.revision) {
-              commitBtn.title = 'Проверьте ветку и обновите модель';
+              commitBtn.title = tx('Check the branch and reload the model');
               return;
             }
             const d = branch.dirty;
@@ -1875,12 +2061,12 @@ function bootstrap(): void {
               commitBtn.before(el('span', 'fb-dirty', `+${d.added} ~${d.modified} −${d.deleted}`));
               commitBtn.classList.add('primary');
               commitBtn.disabled = false;
-              commitBtn.title = 'Сохранить правки в ветке ' + fBranch;
+              commitBtn.title = tx('Save changes to branch ') + fBranch;
               commitBtn.onclick = () => doCommit(branch.headCommit);
             } else {
-              commitBtn.title = 'Все изменения уже сохранены';
+              commitBtn.title = tx('All changes are already saved');
             }
-          }).catch(() => { commitBtn.title = 'Статус рабочей копии недоступен'; });
+          }).catch(() => { commitBtn.title = tx('Workspace status unavailable'); });
       }
       const link = document.createElement('a');
       link.href = backHref;
@@ -1995,7 +2181,7 @@ function bootstrap(): void {
       abort.abort();
       viewport.presentationOpen = false;
       if (location.hash.startsWith('#visualize='))
-        window.history.replaceState(window.history.state, '', location.pathname + location.search);
+        replaceUrl(location.pathname + location.search);
       dialog.remove();
     };
     document.body.append(dialog);
@@ -2011,8 +2197,10 @@ function bootstrap(): void {
           grid: false,
           openings: true,
           includeRebar: false,
+          quality: 'review',
         }),
         presentationCatalog(docId),
+        hydratePromise,
       ]);
       if (!dialog.open) return;
       if (
@@ -2063,6 +2251,7 @@ function bootstrap(): void {
           includeRebar: false,
         }),
         getCoordination(docId, phaseFilter || undefined),
+        hydratePromise,
       ]);
       if (!dialog.open) return;
       if (
@@ -2122,12 +2311,12 @@ function bootstrap(): void {
     if (!ui.visualize.disabled)
       add(tx('Visualize'), 'visualize', () => ui.visualize.click(), 'OSM surroundings presentation street sunset light');
     if (!ui.edition.disabled) {
-      add(tx('Showcase'), 'edition', () => ui.edition.click(), 'HTML export presentation подача презентация');
-      add(tx('Exploded view'), 'stack', () => ui.explode.click(), 'storeys floors этажи взрыв');
+      add(tx('Showcase'), 'edition', () => ui.edition.click(), englishOnly ? 'HTML export presentation' : 'HTML export presentation подача презентация');
+      add(tx('Exploded view'), 'stack', () => ui.explode.click(), englishOnly ? 'storeys floors' : 'storeys floors этажи взрыв');
     }
     add(tx('Floor plan'), 'plan', () => ui.svgModalBtn.click(), '2D SVG');
     add(tx('3D model'), 'model', () => ui.setPlanOpen(false));
-    if(state.docId)add('Анализ модели','plan',()=>void design(),'Планы этажи сравнение ведомости связи design compare');
+    if(!englishOnly && state.docId)add(tx('Model analysis'),'plan',()=>void design(),'Планы этажи сравнение ведомости связи design compare');
     add(tx('Project overview'), 'details', () => ui.overview.click(), 'area quantities');
     for (const axis of ['X','Y','Z']) add(tx('Cut ' + axis), 'section', ()=>{
       ui.setPlanOpen(false);
@@ -2241,8 +2430,10 @@ function bootstrap(): void {
     }
     ui.choices.querySelector('[data-tool=polygon]')?.after(ui.room);
     if (!activate) return;
-    ui.lang.disabled = activeId !== 'select' && activeId !== 'pan';
-    ui.lang.title = ui.lang.disabled ? tx('Return to Select (Esc)') : '';
+    if (ui.lang) {
+      ui.lang.disabled = activeId !== 'select' && activeId !== 'pan';
+      ui.lang.title = ui.lang.disabled ? tx('Return to Select (Esc)') : '';
+    }
     ui.magnetLabel.hidden=!['tape','move','polygon','wall','opening','place','route'].includes(activeId);
     ui.magnetic.onchange=()=>{viewport.snapToObjects=ui.magnetic.checked;};
     ui.snapLabel.hidden=!['polygon','wall','place','route','move','tape'].includes(activeId);
@@ -2332,12 +2523,47 @@ function bootstrap(): void {
     viewport.focusEntity(id);
     void selectEntity(id);
   }, showToast);
-  const agent = connectAgent(sdkHandle,ui,plugins,
+  const agent = connectAgent(
+    sdkHandle,
+    ui,
+    plugins,
     synchronized,
-    () => ({mode:schedules.mode, phaseId:state.phaseFilter, storeyFilter:state.storeyFilter,
-      cuts:cuts.read(), camera:viewport.cameraPose(), measurement:viewport.measurement,
-      exploded: spread ? { gapMeters:gap.valueAsNumber, openFacade:peel.getAttribute('aria-pressed')==='true' } : null,
-      plan:ui.svgBackdrop.classList.contains('open')}), showToast, name);
+    () => ({
+      mode: schedules.mode,
+      phaseId: state.phaseFilter,
+      storeyFilter: state.storeyFilter,
+      cuts: cuts.read(),
+      camera: viewport.cameraPose(),
+      measurement: viewport.measurement,
+      exploded: spread ? { gapMeters: gap.valueAsNumber, openFacade: peel.getAttribute('aria-pressed') === 'true' } : null,
+      plan: ui.svgBackdrop.classList.contains('open'),
+    }),
+    showToast,
+    name,
+    {
+      listDocs: () => state.docs,
+      createDoc: async (docName, docId, switchTo = true) => {
+        const created = await createDocument(docName, docId);
+        await loadDocs();
+        if (switchTo) {
+          await switchDocument(created.id);
+        }
+        return created;
+      },
+      switchDoc: async (docId) => {
+        await switchDocument(docId);
+      },
+      isStandalone: () => !!standaloneHost,
+      isDirty: () => standaloneHost?.isDirty() ?? false,
+    },
+  );
+  if (standaloneHost) {
+    standaloneHost.onDirtyChange((dirty) => {
+      syncSaveButton(dirty);
+      syncWindowTitle();
+      agent.paint();
+    });
+  }
   registerBaseTools(on => viewport.setPanMode(on));
   // Registered extensions join the create menu and command search.
   for (const tool of sdkHandle.sdk.listTools()) primary.add(tool.id);
@@ -2384,6 +2610,11 @@ function bootstrap(): void {
         void requestDeletion(id);
       return;
     }
+    if (standaloneHost && (event.ctrlKey || event.metaKey) && !event.altKey && (event.code === 'KeyS' || event.key.toLowerCase() === 's')) {
+      event.preventDefault();
+      if (!event.repeat) void triggerSaveHtml(event.shiftKey);
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       menu.show();
@@ -2419,4 +2650,6 @@ function bootstrap(): void {
   void loadDocs();
 }
 
-bootstrap();
+if (!document.getElementById('bimbo-bundle')) {
+  bootstrap();
+}

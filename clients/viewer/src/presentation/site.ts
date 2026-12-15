@@ -26,7 +26,9 @@ export interface Feature {
   tags: Record<string, string>;
   points: Offset[];
 }
-export const example: Anchor = { latitude: 55.736579, longitude: 37.574759, trueNorthRad: 0 };
+export const example: Anchor = import.meta.env.VITE_ENGLISH_ONLY === '1'
+  ? { latitude: 38.7267, longitude: -9.1349, trueNorthRad: 0 }
+  : { latitude: 55.736579, longitude: 37.574759, trueNorthRad: 0 };
 
 export function coordinates(site?: EntityRecord): Anchor | undefined {
   const w = site?.world as Anchor | undefined;
@@ -144,8 +146,11 @@ export async function fetchDistrict(anchor: Anchor, signal: AbortSignal): Promis
     .map(key => 'way["' + key + '"](' + bbox + ');')
     .join('');
   const query = '[out:json][timeout:18];(' + ways + 'node["natural"="tree"](' + bbox + '););out geom;';
+  const overpassUrl = import.meta.env.VITE_ENGLISH_ONLY === '1'
+    ? 'https://overpass-api.de/api/interpreter?'
+    : 'https://maps.vk.com/osm/tools/overpass/api/interpreter?';
   const response = await fetch(
-    'https://maps.vk.com/osm/tools/overpass/api/interpreter?' + new URLSearchParams({ data: query }),
+    overpassUrl + new URLSearchParams({ data: query }),
     {
       signal,
       credentials: 'omit',
