@@ -1,5 +1,6 @@
 import {connectAgent} from './webmcp';
 import { getStandaloneHost } from './standaloneHost';
+import { VisibilityManager } from './visibility';
 import { createPlugins } from './plugins';
 import {sections} from './sections';
 import {englishOnly,language,t as tx} from './i18n';
@@ -211,12 +212,47 @@ export function bootstrap(): void {
     ui.hudEl.textContent = `Z-UP · ${meshes} ${tx('meshes')} · ${insts} ${tx('inst')} · ${lines} ${tx('axes')} · ${drawCalls} ${tx('calls')}${sel}`;
   };
 
+  const vis = new VisibilityManager();
+  let onlyHiddenInTree = false;
+  let treeAutoCollapsedDoc: string | null = null;
+  let keepHiddenSelection = false;
+
+  const closeContextMenu = () => {
+    ui.contextMenu.hidden = true;
+    ui.contextMenu.replaceChildren();
+  };
+
   const viewport = new BimViewport(ui.viewportHost, {
     beforeAuthoring: () => assemble(),
     onSelectEntity: (entityId) => {
+      closeContextMenu();
       if(sdkHandle?.sdk.getActiveTool()==='select')void selectEntity(entityId);
     },
+    onDoubleClickEntity: (entityId) => {
+      closeContextMenu();
+      if (sdkHandle?.sdk.getActiveTool() !== 'select') return;
+      if (entityId) {
+        void selectEntity(entityId);
+        focusTarget(entityId);
+      } else {
+        viewport.fitToModel();
+      }
+    },
+    onContextMenuEntity: (entityId, clientX, clientY) => {
+      if (sdkHandle?.sdk.getActiveTool() !== 'select') return;
+      openContextMenu(entityId, clientX, clientY);
+    },
   });
+  document.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (!ui.contextMenu.hidden && ev.target instanceof Node && !ui.contextMenu.contains(ev.target)) {
+        closeContextMenu();
+      }
+    },
+    true,
+  );
+  ui.viewportHost.addEventListener('wheel', closeContextMenu, { passive: true });
   const names = new Map<string, string>();
   const name = (id: string) => names.get(id) ?? id;
   const schedules = new Schedules({
@@ -424,30 +460,291 @@ export function bootstrap(): void {
     }
   };
 
+  const focusTarget = (entityId: string) => {
+    const ids = Array.from(vis.expandSubtree([entityId]));
+    viewport.focusEntities(ids.length > 0 ? ids : [entityId]);
+  };
+
+  const revealAncestorsInTree = (entityId: string) => {
+    const byId = new Map(state.entities.map((e) => [e.id, e]));
+    let cur = byId.get(entityId)?.parent ?? null;
+    while (cur) {
+      state.collapsedIds.delete(cur);
+      cur = byId.get(cur)?.parent ?? null;
+    }
+  };
+
+  const showEntity = (entityId: string) => {
+    if (!vis.show(entityId)) return;
+    if (!vis.isActive()) onlyHiddenInTree = false;
+    updateView();
+    renderInspector();
+  };
+
+  const toggleEntityVisibility = (entityId: string) => {
+    const outcome = vis.toggle(entityId);
+    if (outcome === 'unchanged') return;
+    if (outcome === 'hidden') {
+      keepHiddenSelection = false;
+      if (state.selectedEntityId && vis.isHidden(state.selectedEntityId)) {
+        void selectEntity(null);
+      }
+      showToast(tx('Hidden · ') + name(entityId));
+    } else if (!vis.isActive()) {
+      onlyHiddenInTree = false;
+    }
+    updateView();
+    renderInspector();
+  };
+
+  const isolateEntity = (entityId: string) => {
+    const outcome = vis.isolate(entityId);
+    keepHiddenSelection = false;
+    if (outcome === 'cleared') {
+      onlyHiddenInTree = false;
+      updateView();
+      renderInspector();
+      showToast(tx('All objects visible'));
+    } else {
+      updateView();
+      renderInspector();
+      focusTarget(entityId);
+      showToast(tx('Isolated · ') + name(entityId));
+    }
+  };
+
+  const toggleCategoryVisibility = (entityType: string) => {
+    const wasHidden = vis.isTypeHidden(entityType);
+    vis.toggleType(entityType);
+    if (!wasHidden && state.selectedEntityId && vis.isHidden(state.selectedEntityId)) {
+      keepHiddenSelection = false;
+      void selectEntity(null);
+    }
+    if (!vis.isActive()) onlyHiddenInTree = false;
+    updateView();
+    renderInspector();
+  };
+
+  const showAllHidden = () => {
+    if (!vis.showAll()) return;
+    onlyHiddenInTree = false;
+    updateView();
+    renderInspector();
+    showToast(tx('All objects visible'));
+  };
+
+  const undoVisibility = () => {
+    if (!vis.undo()) return;
+    if (!vis.isActive()) onlyHiddenInTree = false;
+    updateView();
+    renderInspector();
+  };
+
+  const renderCategoryChips = () => {
+    ui.categoriesHost.replaceChildren();
+    const counts = new Map<string, number>();
+    const nonGeo = new Set([
+      'Site',
+      'Building',
+      'Section',
+      'Storey',
+      'Zone',
+      'Material',
+      'AssemblyType',
+      'ProfileType',
+      'OpeningType',
+      'CurtainWallType',
+      'StairType',
+      'FamilyType',
+      'Phase',
+      'Group',
+      'ModelLink',
+      'MepSystem',
+    ]);
+    for (const e of state.entities) {
+      if (nonGeo.has(e.type)) continue;
+      counts.set(e.type, (counts.get(e.type) ?? 0) + 1);
+    }
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    ui.categoriesHeading.hidden = sorted.length === 0;
+    ui.categoriesHost.hidden = sorted.length === 0;
+    for (const [type, count] of sorted) {
+      const hidden = vis.isTypeHidden(type);
+      const chip = el('button', `category-chip${hidden ? ' is-hidden' : ''}`);
+      chip.append(
+        icon(hidden ? 'eyeOff' : 'eye'),
+        el('span', '', words(type)),
+        el('span', 'cat-count', String(count)),
+      );
+      chip.title = (hidden ? tx('Show all ') : tx('Hide all ')) + words(type);
+      chip.setAttribute('aria-pressed', String(hidden));
+      chip.onclick = () => toggleCategoryVisibility(type);
+      ui.categoriesHost.append(chip);
+    }
+  };
+
+  const openContextMenu = (entityId: string | null, clientX: number, clientY: number) => {
+    ui.contextMenu.replaceChildren();
+    const addItem = (label: string, artwork: string, run: () => void, shortcut = '') => {
+      const btn = el('button', 'context-menu-item');
+      btn.setAttribute('role', 'menuitem');
+      btn.append(icon(artwork), el('span', '', label));
+      if (shortcut) btn.append(el('kbd', '', shortcut));
+      btn.onclick = () => {
+        closeContextMenu();
+        run();
+      };
+      ui.contextMenu.append(btn);
+    };
+
+    const target = entityId ? state.entities.find((e) => e.id === entityId) : null;
+    if (target) {
+      if (state.selectedEntityId !== target.id) {
+        void selectEntity(target.id);
+      }
+      const typeLabel = words(target.type);
+      const header = el('div', 'context-menu-title', `${typeLabel} · ${target.name || target.id}`);
+      ui.contextMenu.append(header);
+      addItem(tx('Focus on object'), 'fit', () => focusTarget(target.id), '0');
+      if (target.type !== 'Site') {
+        const isHidden = vis.isHidden(target.id, target.type);
+        addItem(
+          isHidden ? tx('Show') : tx('Hide'),
+          isHidden ? 'eye' : 'eyeOff',
+          () => toggleEntityVisibility(target.id),
+          'Shift+H',
+        );
+        const isIsolated = vis.isIsolatedTarget(target.id);
+        addItem(
+          isIsolated ? tx('End isolation') : tx('Isolate'),
+          'isolate',
+          () => isolateEntity(target.id),
+          'I',
+        );
+        const typeCount = state.entities.filter((e) => e.type === target.type).length;
+        if (typeCount > 1 && !['Building', 'Section', 'Storey'].includes(target.type)) {
+          const catHidden = vis.isTypeHidden(target.type);
+          addItem(
+            (catHidden ? tx('Show all ') : tx('Hide all ')) + typeLabel,
+            catHidden ? 'eye' : 'eyeOff',
+            () => toggleCategoryVisibility(target.type),
+          );
+        }
+      }
+      const floorId = storeyIndex(state.entities)(target.id);
+      if (floorId && !['Storey', 'Roof', 'Zone'].includes(target.type)) {
+        addItem(tx('Open floor plan'), 'plan', () => {
+          void openSvgModal(floorId).then(() => {
+            if (state.selectedEntityId === target.id) sheet.focus(target.id);
+          });
+        });
+      }
+      if (editing && target.type !== 'Site') {
+        ui.contextMenu.append(el('hr'));
+        addItem(tx('Delete…'), 'trash', () => void requestDeletion(target.id), 'Del');
+      }
+      if (vis.isActive() || vis.canUndo()) {
+        ui.contextMenu.append(el('hr'));
+      }
+    } else {
+      addItem(tx('Fit model'), 'fit', () => viewport.fitToModel(), '0');
+    }
+
+    if (vis.isActive()) {
+      addItem(tx('Show all hidden'), 'eye', showAllHidden, 'Alt+H');
+    }
+    if (vis.canUndo()) {
+      addItem(tx('Undo hide'), 'undo', undoVisibility);
+    }
+
+    if (ui.contextMenu.childElementCount === 0) return;
+    ui.contextMenu.hidden = false;
+    ui.contextMenu.style.left = '0px';
+    ui.contextMenu.style.top = '0px';
+    const rect = ui.contextMenu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
+    ui.contextMenu.style.left = `${Math.round(left)}px`;
+    ui.contextMenu.style.top = `${Math.round(top)}px`;
+  };
+
+  ui.hiddenStatusBtn.onclick = () => {
+    onlyHiddenInTree = true;
+    ui.showPanel(Panel.Browse);
+    schedules.open(Tab.Tree);
+  };
+  ui.showAllBtn.onclick = showAllHidden;
+
   const renderTree = () => {
     ui.treeHost.replaceChildren();
     schedules.render(ui.treeHost, state.storeyFilter, state.selectedEntityId);
     if (schedules.tab !== Tab.Tree) return;
+
+    const visSummary = vis.summary();
+    const toolbar = el('div', 'tree-toolbar');
+    const collapseBtn = el('button', 'btn', tx('Collapse all'));
+    collapseBtn.onclick = () => {
+      const parents = new Set<string>();
+      for (const e of state.entities) {
+        if (e.parent) parents.add(e.parent);
+      }
+      for (const e of state.entities) {
+        if (e.type !== 'Site' && parents.has(e.id)) state.collapsedIds.add(e.id);
+      }
+      renderTree();
+    };
+    const expandBtn = el('button', 'btn', tx('Expand all'));
+    expandBtn.onclick = () => {
+      state.collapsedIds.clear();
+      renderTree();
+    };
+    toolbar.append(collapseBtn, expandBtn);
+    if (visSummary.active) {
+      const onlyBtn = el(
+        'button',
+        `btn${onlyHiddenInTree ? ' is-active' : ''}`,
+        `${tx('Only hidden')} (${visSummary.hiddenEntityCount})`,
+      );
+      onlyBtn.onclick = () => {
+        onlyHiddenInTree = !onlyHiddenInTree;
+        renderTree();
+      };
+      const showBtn = el('button', 'btn', tx('Show all'));
+      showBtn.onclick = showAllHidden;
+      toolbar.append(onlyBtn, showBtn);
+    } else {
+      onlyHiddenInTree = false;
+    }
+    schedules.controls.append(toolbar);
+
     if (state.entities.length === 0) {
       ui.treeHost.append(el('div', 'empty-hint', tx('No entities in document.')));
       return;
     }
 
     const q = ui.treeSearchInput.value.trim().toLowerCase();
-    if (q.length > 0) {
-      const matches = state.entities.filter(
-        (e) =>
+    if (q.length > 0 || onlyHiddenInTree) {
+      const matches = state.entities.filter((e) => {
+        if (onlyHiddenInTree && (e.type === 'Site' || !vis.isHidden(e.id, e.type))) return false;
+        if (!q) return true;
+        return (
           e.name.toLowerCase().includes(q) ||
           e.id.toLowerCase().includes(q) ||
-          e.type.toLowerCase().includes(q),
-      );
+          e.type.toLowerCase().includes(q) ||
+          words(e.type).toLowerCase().includes(q)
+        );
+      });
       if (matches.length === 0) {
-        ui.treeHost.append(el('div', 'empty-hint', tx('No matching entities.')));
+        ui.treeHost.append(
+          el('div', 'empty-hint', onlyHiddenInTree ? tx('No hidden objects.') : tx('No matching entities.')),
+        );
         return;
       }
+      const frag = document.createDocumentFragment();
       for (const item of matches.slice(0, 300)) {
-        ui.treeHost.append(createTreeRow(item, 0, false));
+        frag.append(createTreeRow(item, 0, false, false, 0));
       }
+      ui.treeHost.append(frag);
       return;
     }
 
@@ -484,7 +781,7 @@ export function bootstrap(): void {
       const kids = childrenMap.get(item.id) ?? [];
       const hasKids = kids.length > 0;
       const isCollapsed = state.collapsedIds.has(item.id);
-      frag.append(createTreeRow(item, depth, hasKids, isCollapsed));
+      frag.append(createTreeRow(item, depth, hasKids, isCollapsed, kids.length));
       if (hasKids && !isCollapsed) {
         for (const kid of kids) {
           visit(kid, depth + 1);
@@ -502,11 +799,15 @@ export function bootstrap(): void {
     depth: number,
     hasKids: boolean,
     isCollapsed = false,
+    childCount = 0,
   ): HTMLElement => {
+    const nodeVis = item.type === 'Site' ? 'visible' : vis.nodeState(item.id, item.type);
+    const visClass = nodeVis === 'visible' ? '' : ` is-${nodeVis}`;
     const row = el(
       'div',
-      `tree-node-row${item.id === state.selectedEntityId ? ' selected' : ''}`,
+      `tree-node-row${item.id === state.selectedEntityId ? ' selected' : ''}${visClass}`,
     );
+    row.dataset.entityId = item.id;
     row.style.paddingLeft = `${6 + depth * 14}px`;
 
     const twist = el(
@@ -531,11 +832,31 @@ export function bootstrap(): void {
     nameSpan.title = `${item.type} · ${item.name} (${item.id})`;
 
     row.append(twist, typeSpan, nameSpan);
+    if (childCount > 0) {
+      row.append(el('span', 'tree-count', String(childCount)));
+    }
+    if (item.type !== 'Site') {
+      const hidden = nodeVis !== 'visible';
+      const eye = el('button', `tree-eye${visClass}`);
+      eye.append(icon(hidden ? 'eyeOff' : 'eye'));
+      eye.title = hidden ? tx('Show object') : tx('Hide object');
+      eye.setAttribute('aria-label', eye.title + ' · ' + (item.name || item.id));
+      eye.setAttribute('aria-pressed', String(hidden));
+      eye.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleEntityVisibility(item.id);
+      });
+      row.append(eye);
+    }
     row.addEventListener('click', () => {
+      keepHiddenSelection = vis.isHidden(item.id, item.type);
       void selectEntity(item.id);
     });
     row.addEventListener('dblclick', () => {
-      viewport.focusEntity(item.id);
+      if (vis.isHidden(item.id, item.type)) {
+        showEntity(item.id);
+      }
+      focusTarget(item.id);
     });
     return row;
   };
@@ -602,13 +923,14 @@ export function bootstrap(): void {
       zoneRooms[0]?.storeyId;
     const level = levels.find((s) => s.id === floor);
     const focusBtn = el('button', 'btn', tx('Focus'));
+    focusBtn.title = tx('Focus on object') + ' (0)';
     focusBtn.addEventListener('click', () => {
       if (ui.svgBackdrop.classList.contains('open')) {
         if (!sheet.focus(entity.id)) showToast(tx('Object is outside this plan or on a hidden layer.'));
         return;
       }
-      const system = schedules.report.systems.find((s) => s.id === entity.id);
-      viewport.focusEntities(system ? members(system) : [entity.id]);
+      if (vis.isHidden(entity.id, entity.type)) showEntity(entity.id);
+      focusTarget(entity.id);
     });
     const typeLabel = entity.type === 'Space' ? tx('Room') : words(entity.type).replace('Mep ', 'MEP ');
     badgeRow.append(el('span', 'type-pill', typeLabel), focusBtn);
@@ -718,6 +1040,36 @@ export function bootstrap(): void {
         open.classList.add('open-floor');
         header.append(open);
       }
+    }
+    if (entity.type !== 'Site' && !planOpen) {
+      const visRow = el('div', 'vis-actions');
+      visRow.setAttribute('role', 'group');
+      visRow.setAttribute('aria-label', tx('Visibility'));
+      const isHidden = vis.isHidden(entity.id, entity.type);
+      const hideBtn = button(isHidden ? tx('Show') : tx('Hide'), () => toggleEntityVisibility(entity.id));
+      hideBtn.prepend(icon(isHidden ? 'eye' : 'eyeOff'));
+      hideBtn.title = (isHidden ? tx('Show object') : tx('Hide object')) + ' (Shift+H)';
+      hideBtn.setAttribute('aria-pressed', String(isHidden));
+
+      const isIsolated = vis.isIsolatedTarget(entity.id);
+      const isolateBtn = button(isIsolated ? tx('End isolation') : tx('Isolate'), () => isolateEntity(entity.id));
+      isolateBtn.prepend(icon('isolate'));
+      isolateBtn.title = (isIsolated ? tx('End isolation') : tx('Isolate')) + ' (I)';
+      isolateBtn.setAttribute('aria-pressed', String(isIsolated));
+      visRow.append(hideBtn, isolateBtn);
+
+      const typeCount = state.entities.filter((e) => e.type === entity.type).length;
+      if (typeCount > 1 && !['Building', 'Section', 'Storey'].includes(entity.type)) {
+        const catHidden = vis.isTypeHidden(entity.type);
+        const catBtn = button(
+          (catHidden ? tx('Show all ') : tx('Hide all ')) + typeLabel,
+          () => toggleCategoryVisibility(entity.type),
+        );
+        catBtn.prepend(icon(catHidden ? 'eye' : 'eyeOff'));
+        catBtn.setAttribute('aria-pressed', String(catHidden));
+        visRow.append(catBtn);
+      }
+      header.append(visRow);
     }
     ui.inspectorHost.append(header);
     if (!englishOnly) ui.inspectorHost.append(button(tx('Element links'),()=>void design(entity.id)));
@@ -950,8 +1302,17 @@ export function bootstrap(): void {
     } else if (ui.panel() === Panel.Details) ui.showPanel(ui.previous());
     highlightPlan();
     ui.inspectorHost.scrollTop = 0;
-    viewport.setSelectedEntity(entityId);
+    if (entityId) {
+      revealAncestorsInTree(entityId);
+    }
+    const memberIds = entityId ? Array.from(vis.expandSubtree([entityId])) : [];
+    viewport.setSelectedEntity(entityId, memberIds);
     renderTree();
+    if (entityId && ui.panel() === Panel.Browse && schedules.tab === Tab.Tree) {
+      ui.treeHost
+        .querySelector<HTMLElement>(`.tree-node-row[data-entity-id="${CSS.escape(entityId)}"]`)
+        ?.scrollIntoView({ block: 'nearest' });
+    }
     updateHud();
     sdkHandle?.notifySelectionChange(entityId);
 
@@ -1113,10 +1474,12 @@ export function bootstrap(): void {
       ui.svgSystem.value = system;
       highlightPlan();
     }
+    vis.syncModel(state.entities, report);
     const normal = visibility(report, mode, systemId, context, zoneId);
     const layer = spread?.layout;
     const opened = peel.getAttribute('aria-pressed') === 'true';
     const filter = (id: string, type: string) => {
+      if (vis.isHidden(id, type)) return Display.Hidden;
       if (
         layer &&
         mode !== View.Services &&
@@ -1127,6 +1490,15 @@ export function bootstrap(): void {
     };
     const outline = mode === View.Rooms || (mode === View.Services && context === Context.Outline);
     viewport.setDisplay(filter, outline);
+    const visSummary = vis.summary();
+    ui.hiddenPill.hidden = !visSummary.active;
+    if (visSummary.active) {
+      const labelEl = ui.hiddenStatusBtn.querySelector('span')!;
+      labelEl.textContent = visSummary.isolatedIds
+        ? `${tx('Isolated')}: ${visSummary.isolatedIds.length}`
+        : `${tx('Hidden')}: ${visSummary.hiddenEntityCount}`;
+    }
+    renderCategoryChips();
     viewport.setShowSpaces(mode === View.Rooms || state.showSpaces);
     viewport.setRoomLabels(mode === View.Rooms ? report.rooms : [], zoneId);
     viewport.setShowGrid(state.showGrid);
@@ -1138,6 +1510,7 @@ export function bootstrap(): void {
     ui.viewLabel.textContent = mode === View.Model ? tx('View') : title;
     ui.resetView.hidden =
       !spread &&
+      !visSummary.active &&
       mode === View.Model &&
       !state.phaseFilter &&
       !state.showSpaces &&
@@ -1153,7 +1526,7 @@ export function bootstrap(): void {
       const wasSystem = report.systems.some((s) => s.id === selected);
       if (
         (wasSystem && (mode !== View.Services || systemId !== selected)) ||
-        (!spread && viewport.hasGeometry(selected) && !viewport.selectable(selected))
+        (!keepHiddenSelection && !spread && viewport.hasGeometry(selected) && !viewport.selectable(selected))
       ) {
         void selectEntity(null);
       }
@@ -1166,6 +1539,9 @@ export function bootstrap(): void {
 
   ui.resetView.onclick = () => {
     assemble();
+    vis.reset();
+    onlyHiddenInTree = false;
+    keepHiddenSelection = false;
     schedules.reset();
     setCameraUi('perspective');
     const changed = state.includeRebar || state.phaseFilter;
@@ -1364,6 +1740,37 @@ export function bootstrap(): void {
           state.entities = entities.items;
           names.clear();
           for (const entity of entities.items) names.set(entity.id, entity.name);
+          // Auto-collapse deep branches (e.g. storeys with hundreds of leaves) once on large documents
+          // so Browse -> Tree stays fast and scannable out of the box.
+          if (treeAutoCollapsedDoc !== docId && entities.items.length > 250) {
+            treeAutoCollapsedDoc = docId;
+            const byId = new Map(entities.items.map((e) => [e.id, e]));
+            const childCounts = new Map<string, number>();
+            for (const e of entities.items) {
+              if (e.parent && byId.has(e.parent)) {
+                childCounts.set(e.parent, (childCounts.get(e.parent) ?? 0) + 1);
+              }
+            }
+            const depthOf = (id: string): number => {
+              let d = 0;
+              let cur = byId.get(id)?.parent ?? null;
+              while (cur && byId.has(cur) && d < 12) {
+                d++;
+                cur = byId.get(cur)?.parent ?? null;
+              }
+              return d;
+            };
+            for (const e of entities.items) {
+              const count = childCounts.get(e.id) ?? 0;
+              if (
+                count > 0 &&
+                e.type !== 'Site' &&
+                (e.type === 'Storey' || count >= 40 || depthOf(e.id) >= 3)
+              ) {
+                state.collapsedIds.add(e.id);
+              }
+            }
+          }
           if (spread) {
             spread.layout = makeLayout();
           }
@@ -1540,6 +1947,11 @@ export function bootstrap(): void {
     viewport.setClashes([]);
     void viewport.applyRenderPlan({revision: 0, meshes: [], lines: [], worldAabb: null});
     renderQuantities();
+    closeContextMenu();
+    vis.reset();
+    onlyHiddenInTree = false;
+    keepHiddenSelection = false;
+    treeAutoCollapsedDoc = null;
     state.selectedEntityId = null;
     state.inspected = null;
     state.storeyFilter = '';
@@ -1864,9 +2276,11 @@ export function bootstrap(): void {
       clashes: state.showClashes,
       edges: state.showEdges,
       rebar: state.includeRebar,
+      visibility: vis.serialize(),
     }),
     async v => {
       assemble(false);
+      closeContextMenu();
       const version = generation;
       sdkHandle?.sdk.setActiveTool('select');
       ui.showSettings(false);
@@ -1880,6 +2294,8 @@ export function bootstrap(): void {
       if (generation !== version) return;
       await hydratePromise;
       if (generation !== version) return;
+      vis.restore(v.visibility);
+      onlyHiddenInTree = false;
       schedules.view.value = v.view;
       schedules.context.value = v.context;
       schedules.zoneId = v.zone;
@@ -2336,6 +2752,56 @@ export function bootstrap(): void {
     }
     add(tx('Reset view'), 'reset', () => { ui.setPlanOpen(false); ui.resetView.click(); });
     add(tx('Fit model'), 'fit', () => { ui.setPlanOpen(false); ui.fitBtn.click(); });
+    if (state.selectedEntityId) {
+      const selId = state.selectedEntityId;
+      const sel = state.entities.find((e) => e.id === selId);
+      if (sel && sel.type !== 'Site') {
+        const isHidden = vis.isHidden(sel.id, sel.type);
+        commands.push({
+          section: tx('Visibility'),
+          label: isHidden ? tx('Show selected') : tx('Hide selected'),
+          artwork: isHidden ? 'eye' : 'eyeOff',
+          shortcut: 'Shift+H',
+          keywords: 'hide show visibility скрыть показать',
+          run: () => toggleEntityVisibility(sel.id),
+        });
+        commands.push({
+          section: tx('Visibility'),
+          label: vis.isIsolatedTarget(sel.id) ? tx('End isolation') : tx('Isolate selected'),
+          artwork: 'isolate',
+          shortcut: 'I',
+          keywords: 'isolate solo изолировать',
+          run: () => isolateEntity(sel.id),
+        });
+        commands.push({
+          section: tx('Visibility'),
+          label: tx('Focus selected'),
+          artwork: 'fit',
+          shortcut: '0',
+          keywords: 'focus zoom фокус',
+          run: () => focusTarget(sel.id),
+        });
+      }
+    }
+    if (vis.isActive()) {
+      commands.push({
+        section: tx('Visibility'),
+        label: tx('Show all hidden'),
+        artwork: 'eye',
+        shortcut: 'Alt+H',
+        keywords: 'unhide show all visibility показать все скрытые',
+        run: showAllHidden,
+      });
+    }
+    if (vis.canUndo()) {
+      commands.push({
+        section: tx('Visibility'),
+        label: tx('Undo hide'),
+        artwork: 'undo',
+        keywords: 'undo hide visibility отменить скрытие',
+        run: undoVisibility,
+      });
+    }
     for (const [index, label] of [tx('Clashes'), tx('Model checks')].entries()) {
       add(label, 'issues', () => {
         ui.showPanel(Panel.Checks);
@@ -2348,7 +2814,7 @@ export function bootstrap(): void {
     if (query) {
       let count = 0;
       for (const item of state.entities) {
-        const keywords = [item.name, item.id, item.mark, item.type].join(' ');
+        const keywords = [item.name, item.id, item.mark, item.type, words(item.type)].join(' ');
         if (!keywords.toLowerCase().includes(query)) continue;
         commands.push({
           label: item.name || item.id, section: words(item.type), artwork: 'model', keywords,
@@ -2356,6 +2822,7 @@ export function bootstrap(): void {
             sdkHandle?.sdk.setActiveTool('select');
             if (item.type === 'MepSystem') schedules.showSystem(schedules.report.systems.find(s => s.id === item.id));
             else {
+              if (vis.isHidden(item.id, item.type)) showEntity(item.id);
               if (item.type === 'Space') {
                 schedules.open(Tab.Rooms);
                 schedules.clearZone();
@@ -2364,7 +2831,7 @@ export function bootstrap(): void {
                 updateView();
               }
               void selectEntity(item.id);
-              if (viewport.hasGeometry(item.id)) viewport.focusEntity(item.id);
+              focusTarget(item.id);
             }
           },
         });
@@ -2620,7 +3087,42 @@ export function bootstrap(): void {
       menu.show();
       return;
     }
+    if (
+      !typing &&
+      !ui.svgBackdrop.classList.contains('open') &&
+      sdkHandle?.sdk.getActiveTool() === 'select' &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      if (event.altKey && !event.shiftKey && event.code === 'KeyH') {
+        event.preventDefault();
+        if (!event.repeat) showAllHidden();
+        return;
+      }
+      if (event.shiftKey && !event.altKey && event.code === 'KeyH' && state.selectedEntityId) {
+        event.preventDefault();
+        if (!event.repeat) toggleEntityVisibility(state.selectedEntityId);
+        return;
+      }
+      if (!event.shiftKey && !event.altKey && event.code === 'KeyI' && state.selectedEntityId) {
+        event.preventDefault();
+        if (!event.repeat) isolateEntity(state.selectedEntityId);
+        return;
+      }
+      if (!event.shiftKey && !event.altKey && event.code === 'Digit0') {
+        event.preventDefault();
+        if (!event.repeat) {
+          if (state.selectedEntityId) focusTarget(state.selectedEntityId);
+          else viewport.fitToModel();
+        }
+        return;
+      }
+    }
     if (event.key === 'Escape') {
+      if (!ui.contextMenu.hidden) {
+        closeContextMenu();
+        return;
+      }
       if (!ui.viewPopup.hidden) {
         ui.showSettings(false);
         return;

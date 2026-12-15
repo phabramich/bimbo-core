@@ -384,6 +384,8 @@ export function buildShell(root: HTMLElement) {
   });
   toolSide.append(toolContext, sections);
   const toggleChipsHost = el('div', 'toggle-chips');
+  const categoriesHeading = el('div', 'group-title', tx('Categories'));
+  const categoriesHost = el('div', 'category-chips');
   const camera = el('div', 'group-title camera-controls');
   const fitBtn = action(tx('Fit model'), 'fit');
   const closer = action(tx('Zoom in'), 'plus');
@@ -409,6 +411,8 @@ export function buildShell(root: HTMLElement) {
     viewBar,
     phaseSelect,
     toggleChipsHost,
+    categoriesHeading,
+    categoriesHost,
 
     camera,
     camGroup,
@@ -417,7 +421,15 @@ export function buildShell(root: HTMLElement) {
     bookmarks,
     restore,
   );
-  filters.append(floor, settings, resetView);
+  const hiddenPill = el('div', 'hidden-pill');
+  hiddenPill.hidden = true;
+  const hiddenStatusBtn = el('button', 'hidden-status');
+  hiddenStatusBtn.append(icon('eyeOff'), el('span', '', ''));
+  hiddenStatusBtn.title = tx('Only hidden');
+  const showAllBtn = el('button', 'hidden-clear', tx('Show all'));
+  showAllBtn.title = tx('Show all hidden') + ' (Alt+H)';
+  hiddenPill.append(hiddenStatusBtn, showAllBtn);
+  filters.append(floor, settings, hiddenPill, resetView);
   const showSettings = (show: boolean) => {
     viewPopup.hidden = !show;
     settings.setAttribute('aria-expanded', String(show));
@@ -601,7 +613,10 @@ export function buildShell(root: HTMLElement) {
     for (const control of [tools, filters, compass, viewportHost]) control.inert = open;
   };
   setPlanOpen(false);
-  vpWrap.append(viewportHost, empty, filters, viewPopup, compass, tools, svgBackdrop, toastEl);
+  const contextMenu = el('div', 'context-menu surface');
+  contextMenu.setAttribute('role', 'menu');
+  contextMenu.hidden = true;
+  vpWrap.append(viewportHost, empty, filters, viewPopup, compass, tools, svgBackdrop, contextMenu, toastEl);
   workspace.append(vpWrap, panel);
   const app = mainMenu(commands, overview, refreshDocsBtn, () => {
     closeChoices();
@@ -683,6 +698,12 @@ export function buildShell(root: HTMLElement) {
     storeySelect,
     phaseSelect,
     toggleChipsHost,
+    categoriesHeading,
+    categoriesHost,
+    hiddenPill,
+    hiddenStatusBtn,
+    showAllBtn,
+    contextMenu,
     treeSearchInput,
     treeHost,
     viewportHost,

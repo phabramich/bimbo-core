@@ -53,7 +53,7 @@ export class SnapIndex {
     camera: Camera,
     width: number,
     height: number,
-    edges: Edges | null,
+    edges: Edges | readonly (Edges | null)[] | null,
     visible: (id: string) => boolean,
     cuts: Plane[],
     work?: WorkPlane,
@@ -146,19 +146,21 @@ export class SnapIndex {
           else this.tiles.set(tile, [i]);
         }
     };
-    if (edges) {
-      for (const [id, parts] of edges.partsByEntity) {
+    const edgeList = Array.isArray(edges) ? edges : edges ? [edges] : [];
+    for (const batch of edgeList) {
+      if (!batch) continue;
+      for (const [id, parts] of batch.partsByEntity) {
         if (!visible(id)) continue;
         for (const { start, vertexCount } of parts) {
           for (let i = start; i < start + vertexCount; i += 2) {
             const o = i * 3;
             appendSegment(
-              edges.positions[o]!,
-              edges.positions[o + 1]!,
-              edges.positions[o + 2]!,
-              edges.positions[o + 3]!,
-              edges.positions[o + 4]!,
-              edges.positions[o + 5]!,
+              batch.positions[o]!,
+              batch.positions[o + 1]!,
+              batch.positions[o + 2]!,
+              batch.positions[o + 3]!,
+              batch.positions[o + 4]!,
+              batch.positions[o + 5]!,
             );
           }
         }

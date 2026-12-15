@@ -12,6 +12,12 @@ import type { Layout } from './edition/layout';
 import { Display, roomColor } from './coordination';
 import { BatchedSceneRenderer, createBufferGeometryFromMeshData } from './render/batchedScene';
 import {
+  computeOrientedBox,
+  createOrientedBoxHelper,
+  orientedBoxFromLocalBoxAndMatrix,
+  type OrientedBox,
+} from './render/obb';
+import {
   extractMepSnapPrimitives,
   type MepSnapPoint,
   type MepSnapSegment,
@@ -69,6 +75,8 @@ export interface PreviewLine {
 
 export interface ViewportCallbacks {
   onSelectEntity: (entityId: string | null) => void;
+  onDoubleClickEntity?: (entityId: string | null) => void;
+  onContextMenuEntity?: (entityId: string | null, clientX: number, clientY: number) => void;
   beforeAuthoring?: () => void;
 }
 
@@ -98,6 +106,7 @@ interface EdgeBatchRecord {
   line: THREE.LineSegments;
   geometry: THREE.BufferGeometry;
   positions: Float32Array;
+  originalPositions?: Float32Array;
   partsByEntity: Map<string, EdgeBatchPart[]>;
   nextVertex: number;
   capacityVertices: number;
@@ -142,6 +151,7 @@ export class BimViewport {
   private readonly entityObjects = new Map<string, Set<THREE.Object3D>>();
   private readonly batched = new BatchedSceneRenderer({ castShadow: true });
   private edgeBatch: EdgeBatchRecord | null = null;
+  private transparentEdgeBatch: EdgeBatchRecord | null = null;
   private highlightedBatchedIds: string[] = [];
   private readonly roomColors = new Map<string, THREE.Color>();
   private readonly mepSnapSegments = new Map<string, MepSnapSegment[]>();
@@ -185,7 +195,6 @@ export class BimViewport {
   private hasInitialFit = false;
   private fittedPreset: ViewPreset | null = null;
   private layout: Layout | null = null;
-  private originalEdges?: Float32Array;
   private readonly restZ = new WeakMap<THREE.Object3D, number>();
   private readonly floorTags = new Map<string, { button: HTMLButtonElement; point: THREE.Vector3 }>();
   private floorCamera = '';
@@ -281,6 +290,9 @@ export class BimViewport {
     this.renderer.domElement.addEventListener('pointerleave', this.hideCursor);
     this.renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.onPointerCancel);
+    this.renderer.domElement.addEventListener('dblclick', this.onDoubleClick);
+    this.renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
 
     this.requestRender();
@@ -739,8 +751,8 @@ export class BimViewport {
       const visible = this.isSolid(id);
       for (const object of objects) object.visible = visible;
     }
-    const batch = this.edgeBatch;
-    if (batch) {
+    for (const batch of [this.edgeBatch, this.transparentEdgeBatch]) {
+      if (!batch) continue;
       const material = batch.line.material as THREE.LineBasicMaterial;
       material.color.set(outlineMode ? '#566d85' : edgeColor);
       material.opacity = outlineMode ? 0.39 : edgeOpacity;
@@ -795,9 +807,9 @@ export class BimViewport {
         obj.updateMatrixWorld(true);
       }
     }
-    const edge = this.edgeBatch;
-    if (edge) {
-      const rest = this.originalEdges ?? edge.positions.slice(0, edge.nextVertex * 3);
+    for (const edge of [this.edgeBatch, this.transparentEdgeBatch]) {
+      if (!edge) continue;
+      const rest = edge.originalPositions ?? edge.positions.slice(0, edge.nextVertex * 3);
       for (const [id, parts] of edge.partsByEntity) {
         const dz = this.lift(id);
         for (const p of parts)
@@ -807,7 +819,7 @@ export class BimViewport {
       const attr = edge.geometry.getAttribute('position') as THREE.BufferAttribute;
       attr.clearUpdateRanges();
       attr.needsUpdate = true;
-      this.originalEdges = next ? rest : undefined;
+      edge.originalPositions = next ? rest : undefined;
     }
     this.updateBatchBounds();
     this.renderer.shadowMap.needsUpdate = true;
@@ -839,6 +851,9 @@ export class BimViewport {
       }
     }
     this.markFloor();
+    if (this.selectedEntityId) {
+      this.applySelectionHighlight(this.selectedEntityId);
+    }
     this.requestRender();
   }
 
@@ -892,6 +907,7 @@ export class BimViewport {
     this.mepSnapPoints.clear();
     this.types.clear();
     this.edgeBatch = null;
+    this.transparentEdgeBatch = null;
     this.highlightedBatchedIds = [];
 
     this.edgesGroup.visible = this.showEdges;
@@ -1043,10 +1059,21 @@ export class BimViewport {
     this.requestRender();
   }
 
-  setSelectedEntity(entityId: string | null): void {
+  private selectedMemberIds: string[] = [];
+  private currentSelectionObb: OrientedBox | null = null;
+  private rightPointerId: number | null = null;
+  private rightDownPos = new THREE.Vector2();
+  private rightClickValid = false;
+
+  setSelectedEntity(entityId: string | null, memberIds: string[] = []): void {
     this.selectedEntityId = entityId;
+    this.selectedMemberIds = memberIds;
     this.markFloor();
     this.applySelectionHighlight(entityId);
+  }
+
+  getSelectionObb(): OrientedBox | null {
+    return this.currentSelectionObb;
   }
 
   fitToModel(): void {
@@ -1373,6 +1400,9 @@ export class BimViewport {
     this.renderer.domElement.removeEventListener('pointerleave', this.hideCursor);
     this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.onPointerCancel);
+    this.renderer.domElement.removeEventListener('dblclick', this.onDoubleClick);
+    this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('keydown', this.onKeyDown);
     this.clearHighlights();
     this.batched.dispose();
@@ -1398,7 +1428,7 @@ export class BimViewport {
     this.renderer.domElement.remove();
   }
 
-  private createEdgeBatch(capacityVertices: number): EdgeBatchRecord {
+  private createEdgeBatch(capacityVertices: number, renderOrder: number): EdgeBatchRecord {
     const capacity = Math.max(1024, capacityVertices);
     const positions = new Float32Array(capacity * 3);
     const attribute = new THREE.BufferAttribute(positions, 3);
@@ -1414,6 +1444,7 @@ export class BimViewport {
     });
     const line = new THREE.LineSegments(geometry, material);
     line.frustumCulled = false;
+    line.renderOrder = renderOrder;
     this.edgesGroup.add(line);
     return {
       line,
@@ -1461,31 +1492,39 @@ export class BimViewport {
     batch.capacityVertices = nextCapacity;
   }
 
-  private getEdgeBatch(vertexCount: number): EdgeBatchRecord {
+  private getEdgeBatch(vertexCount: number, transparent: boolean): EdgeBatchRecord {
+    if (transparent) {
+      if (!this.transparentEdgeBatch) {
+        this.transparentEdgeBatch = this.createEdgeBatch(Math.max(1024, vertexCount * 2), 12);
+      }
+      this.ensureEdgeBatchCapacity(this.transparentEdgeBatch, vertexCount);
+      return this.transparentEdgeBatch;
+    }
     if (!this.edgeBatch) {
-      this.edgeBatch = this.createEdgeBatch(Math.max(1024, vertexCount * 2));
+      this.edgeBatch = this.createEdgeBatch(Math.max(1024, vertexCount * 2), 1);
     }
     this.ensureEdgeBatchCapacity(this.edgeBatch, vertexCount);
     return this.edgeBatch;
   }
 
   private removeBatchedEdges(entityId: string): void {
-    const batch = this.edgeBatch;
-    if (!batch) return;
-    const parts = batch.partsByEntity.get(entityId);
-    if (!parts) return;
-    for (const part of parts) {
-      batch.positions.fill(0, part.start * 3, (part.start + part.vertexCount) * 3);
-      batch.deletedVertices += part.vertexCount;
-      (batch.geometry.getAttribute('position') as THREE.BufferAttribute).addUpdateRange(
-        part.start * 3,
-        part.vertexCount * 3,
-      );
-    }
-    batch.partsByEntity.delete(entityId);
-    batch.geometry.getAttribute('position').needsUpdate = true;
-    if (batch.deletedVertices > Math.max(1024, Math.floor(batch.capacityVertices * 0.3))) {
-      this.compactEdgeBatch(batch);
+    for (const batch of [this.edgeBatch, this.transparentEdgeBatch]) {
+      if (!batch) continue;
+      const parts = batch.partsByEntity.get(entityId);
+      if (!parts) continue;
+      for (const part of parts) {
+        batch.positions.fill(0, part.start * 3, (part.start + part.vertexCount) * 3);
+        batch.deletedVertices += part.vertexCount;
+        (batch.geometry.getAttribute('position') as THREE.BufferAttribute).addUpdateRange(
+          part.start * 3,
+          part.vertexCount * 3,
+        );
+      }
+      batch.partsByEntity.delete(entityId);
+      batch.geometry.getAttribute('position').needsUpdate = true;
+      if (batch.deletedVertices > Math.max(1024, Math.floor(batch.capacityVertices * 0.3))) {
+        this.compactEdgeBatch(batch);
+      }
     }
   }
 
@@ -1498,7 +1537,7 @@ export class BimViewport {
       edgesGeo.dispose();
       return;
     }
-    const batch = this.getEdgeBatch(vertexCount);
+    const batch = this.getEdgeBatch(vertexCount, m.opacity < 0.999);
     const start = batch.nextVertex;
     batch.positions.set(attribute.array.subarray(0, vertexCount * 3), start * 3);
     batch.nextVertex += vertexCount;
@@ -1814,12 +1853,12 @@ export class BimViewport {
     const camera = this.activeCamera;
     const snap = this.snapToObjects && !e.altKey;
     const mep = this.getMepSnapPrimitives();
-    if (snap && (this.edgeBatch || mep)) {
+    if (snap && (this.edgeBatch || this.transparentEdgeBatch || mep)) {
       this.snapIndex.build(
         camera,
         width,
         height,
-        this.edgeBatch,
+        [this.edgeBatch, this.transparentEdgeBatch],
         (id) => this.inView(id),
         this.cuts,
         work,
@@ -1884,9 +1923,49 @@ export class BimViewport {
     return { point, kind };
   }
 
+  private pickEntityAtClient(clientX: number, clientY: number): string | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.activeCamera);
+
+    const pickables: THREE.Object3D[] = [...this.batched.getPickableMeshes(), this.instancesGroup];
+    if (this.spacesGroup.visible && this.spacesGroup.children.length > 0) {
+      pickables.push(this.spacesGroup);
+    }
+    if (this.clashesGroup.visible) pickables.push(this.clashesGroup);
+
+    const hits = this.raycaster.intersectObjects(pickables, true);
+    for (const hit of hits) {
+      if (!this.canPick(hit)) continue;
+      const entityId = this.findEntityIdForIntersection(hit);
+      if (entityId) return entityId;
+    }
+    return null;
+  }
+
   private onPointerDown = (e: PointerEvent): void => {
+    if (e.button === 2) {
+      this.rightPointerId = e.pointerId;
+      this.rightClickValid = true;
+      this.rightDownPos.set(e.clientX, e.clientY);
+      return;
+    }
     this.clickPointer = !this.panning && e.isPrimary && e.button === 0 ? e.pointerId : null;
     this.pointerDownPos.set(e.clientX, e.clientY);
+  };
+
+  private onPointerCancel = (e: PointerEvent): void => {
+    if (this.rightPointerId === e.pointerId) {
+      this.rightPointerId = null;
+      this.rightClickValid = false;
+    }
+    if (this.clickPointer === e.pointerId) {
+      this.clickPointer = null;
+    }
   };
 
   private hideCursor = () => {
@@ -1896,6 +1975,13 @@ export class BimViewport {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (
+      this.rightClickValid &&
+      this.rightPointerId === e.pointerId &&
+      Math.hypot(e.clientX - this.rightDownPos.x, e.clientY - this.rightDownPos.y) > 5
+    ) {
+      this.rightClickValid = false;
+    }
     if (
       this.clickPointer === e.pointerId &&
       Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) > 5
@@ -1934,6 +2020,18 @@ export class BimViewport {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    if (e.button === 2 && this.rightPointerId === e.pointerId) {
+      const valid = this.rightClickValid;
+      this.rightPointerId = null;
+      this.rightClickValid = false;
+      const dx = e.clientX - this.rightDownPos.x;
+      const dy = e.clientY - this.rightDownPos.y;
+      if (valid && dx * dx + dy * dy <= 25 && !this.activePick) {
+        const pickedId = this.pickEntityAtClient(e.clientX, e.clientY);
+        this.callbacks.onContextMenuEntity?.(pickedId, e.clientX, e.clientY);
+      }
+      return;
+    }
     if (e.button !== 0 || this.clickPointer !== e.pointerId) return;
     this.clickPointer = null;
     const dx = e.clientX - this.pointerDownPos.x;
@@ -1952,29 +2050,7 @@ export class BimViewport {
       return;
     }
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    this.raycaster.setFromCamera(ndc, this.activeCamera);
-
-    const pickables: THREE.Object3D[] = [...this.batched.getPickableMeshes(), this.instancesGroup];
-    if (this.spacesGroup.visible && this.spacesGroup.children.length > 0) {
-      pickables.push(this.spacesGroup);
-    }
-    if (this.clashesGroup.visible) pickables.push(this.clashesGroup);
-
-    const hits = this.raycaster.intersectObjects(pickables, true);
-    let pickedId: string | null = null;
-    for (const hit of hits) {
-      if (!this.canPick(hit)) continue;
-      const entityId = this.findEntityIdForIntersection(hit);
-      if (entityId) {
-        pickedId = entityId;
-        break;
-      }
-    }
+    const pickedId = this.pickEntityAtClient(e.clientX, e.clientY);
 
     if (this.activePick?.kind === 'entity') {
       const pending = this.activePick;
@@ -1986,6 +2062,18 @@ export class BimViewport {
     }
 
     this.callbacks.onSelectEntity(pickedId);
+  };
+
+  private onDoubleClick = (e: MouseEvent): void => {
+    if (this.activePick || this.panning) return;
+    const pickedId = this.pickEntityAtClient(e.clientX, e.clientY);
+    this.callbacks.onDoubleClickEntity?.(pickedId);
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    // Always suppress the native browser menu over the 3D canvas; the custom
+    // context menu opens on right-button pointerup only when the pointer did not drag.
+    e.preventDefault();
   };
 
   private canPick(hit: THREE.Intersection): boolean {
@@ -2028,17 +2116,100 @@ export class BimViewport {
       }
     }
     this.highlightBackups = [];
+    this.currentSelectionObb = null;
     this.disposeGroup(this.selectionBoxGroup);
+  }
+
+  private collectObjectsObbData(targetIds: Set<string>): {
+    exactObb: OrientedBox | null;
+    points: number[];
+    found: boolean;
+  } {
+    const points: number[] = [];
+    const matchedMeshes: THREE.Mesh[] = [];
+    const matchedRoots = new Set<THREE.Object3D>();
+    let found = false;
+    const v = new THREE.Vector3();
+
+    const inspectGroup = (group: THREE.Group, highlight: boolean) => {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.visible) {
+          const eid = this.findEntityId(obj);
+          if (!eid || !targetIds.has(eid)) return;
+          found = true;
+          matchedMeshes.push(obj);
+          const roots = this.entityObjects.get(eid);
+          if (roots) {
+            for (const r of roots) matchedRoots.add(r);
+          }
+          if (highlight) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const mat of mats) {
+              if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
+                this.highlightBackups.push({
+                  mesh: obj,
+                  material: mat,
+                  emissiveHex: mat.emissive.getHex(),
+                  emissiveIntensity: mat.emissiveIntensity,
+                });
+                mat.emissive.set(selectionColor);
+                mat.emissiveIntensity = 0.42;
+              }
+            }
+          }
+        }
+      });
+    };
+
+    const singleEntity = targetIds.size === 1;
+    inspectGroup(this.instancesGroup, singleEntity);
+    inspectGroup(this.spacesGroup, singleEntity);
+
+    // If a single external instance root exists (e.g. rotated .glb FamilyInstance), compute its local OBB directly.
+    if (singleEntity && matchedRoots.size === 1 && matchedMeshes.length > 0) {
+      const root = Array.from(matchedRoots)[0]!;
+      root.updateMatrixWorld(true);
+      const invRoot = root.matrixWorld.clone().invert();
+      const localBox = new THREE.Box3();
+      const rel = new THREE.Matrix4();
+      for (const mesh of matchedMeshes) {
+        mesh.updateMatrixWorld(true);
+        const posAttr = mesh.geometry.getAttribute('position');
+        if (!posAttr) continue;
+        rel.multiplyMatrices(invRoot, mesh.matrixWorld);
+        for (let i = 0; i < posAttr.count; i++) {
+          v.fromBufferAttribute(posAttr, i).applyMatrix4(rel);
+          localBox.expandByPoint(v);
+        }
+      }
+      const exact = orientedBoxFromLocalBoxAndMatrix(localBox, root.matrixWorld);
+      if (exact) {
+        return { exactObb: exact, points, found };
+      }
+    }
+
+    for (const mesh of matchedMeshes) {
+      mesh.updateMatrixWorld(true);
+      const posAttr = mesh.geometry.getAttribute('position');
+      if (!posAttr) continue;
+      const stride = posAttr.count > 4000 ? Math.ceil(posAttr.count / 4000) : 1;
+      for (let i = 0; i < posAttr.count; i += stride) {
+        v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+        points.push(v.x, v.y, v.z);
+      }
+    }
+
+    return { exactObb: null, points, found };
   }
 
   private applySelectionHighlight(entityId: string | null): void {
     this.clearHighlights();
-    if (!entityId || !this.selectable(entityId)) {
+    if (!entityId) {
       this.requestRender();
       return;
     }
 
-    // A storey has no mesh of its own. Trace it with its visible slabs.
+    // A storey in exploded view has no mesh of its own. Trace it with its visible slabs.
     if (this.layout?.floorOf(entityId) === entityId) {
       const tint = new THREE.Color(selectionColor);
       for (const [id, type] of this.types) {
@@ -2052,46 +2223,47 @@ export class BimViewport {
       return;
     }
 
-    const combinedBox = new THREE.Box3();
-    let found = false;
-
-    const inspectGroup = (group: THREE.Group) => {
-      group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh && this.findEntityId(obj) === entityId) {
-          found = true;
-          combinedBox.expandByObject(obj);
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const mat of mats) {
-            if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
-              this.highlightBackups.push({
-                mesh: obj,
-                material: mat,
-                emissiveHex: mat.emissive.getHex(),
-                emissiveIntensity: mat.emissiveIntensity,
-              });
-              mat.emissive.set(selectionColor);
-              mat.emissiveIntensity = 0.42;
-            }
-          }
-        }
-      });
-    };
-
-    inspectGroup(this.instancesGroup);
-    inspectGroup(this.spacesGroup);
-
-    if (this.batched.hasEntity(entityId)) {
-      const box = this.batched.getEntityBoundingBox(entityId, new THREE.Box3());
-      if (box && !box.isEmpty()) {
-        combinedBox.union(box);
-      }
-      this.batched.setEntityColor(entityId, new THREE.Color(selectionColor));
-      this.highlightedBatchedIds.push(entityId);
-      found = true;
+    const directSelectable = this.selectable(entityId);
+    const containerIds = !directSelectable
+      ? this.selectedMemberIds.filter((id) => this.selectable(id))
+      : [];
+    const targetIds = directSelectable ? [entityId] : containerIds;
+    if (targetIds.length === 0) {
+      this.requestRender();
+      return;
     }
 
-    if (found && !combinedBox.isEmpty()) {
-      const helper = new THREE.Box3Helper(combinedBox, new THREE.Color(selectionColor));
+    const targetSet = new Set(targetIds);
+    const objData = this.collectObjectsObbData(targetSet);
+    const batchedIds = targetIds.filter((id) => this.batched.hasEntity(id));
+    const batchedData = this.batched.collectEntityObbData(batchedIds);
+
+    if (directSelectable && this.batched.hasEntity(entityId)) {
+      this.batched.setEntityColor(entityId, new THREE.Color(selectionColor));
+      this.highlightedBatchedIds.push(entityId);
+    }
+
+    let obb: OrientedBox | null = null;
+    if (batchedData.exactObb && !objData.found) {
+      obb = batchedData.exactObb;
+    } else if (objData.exactObb && batchedData.points.length === 0 && !batchedData.exactObb) {
+      obb = objData.exactObb;
+    } else {
+      const combinedLen = batchedData.points.length + objData.points.length;
+      if (combinedLen >= 3) {
+        const merged = new Float32Array(combinedLen);
+        merged.set(batchedData.points, 0);
+        if (objData.points.length > 0) {
+          merged.set(objData.points, batchedData.points.length);
+        }
+        obb = computeOrientedBox(merged);
+      }
+    }
+
+    if (obb) {
+      this.currentSelectionObb = obb;
+      const helper = createOrientedBoxHelper(obb, selectionColor);
+      helper.renderOrder = 20;
       this.selectionBoxGroup.add(helper);
     }
     this.requestRender();

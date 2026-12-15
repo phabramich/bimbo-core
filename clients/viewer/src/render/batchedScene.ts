@@ -7,6 +7,10 @@ import type {
   RenderTemplate,
   RenderTemplateInstance,
 } from './bmbp';
+import {
+  orientedBoxFromLocalBoxAndMatrix,
+  type OrientedBox,
+} from './obb';
 
 export type BatchKind = 'standard' | 'reinforcement' | 'space';
 
@@ -41,6 +45,8 @@ interface BucketSpec {
   kind: BatchKind;
   isSpace: boolean;
   transparent: boolean;
+  depthWrite: boolean;
+  renderOrder: number;
   opacity: number;
   frontSideOnly: boolean;
   roughness: number;
@@ -638,6 +644,94 @@ export class BatchedSceneRenderer {
     return found && !target.isEmpty() ? target : null;
   }
 
+  /**
+   * Collect world-space vertices for one or more entities (for tight Oriented Bounding Box computation).
+   * When selecting a single instanced template part, also returns an exact local-frame OBB directly.
+   */
+  collectEntityObbData(entityIds: readonly string[]): {
+    exactObb: OrientedBox | null;
+    points: Float32Array;
+  } {
+    const uniqueParts: { batch: BatchRecord; part: BatchPart }[] = [];
+    for (const entityId of entityIds) {
+      const batches = this.entityBatches.get(entityId);
+      if (!batches) continue;
+      for (const batch of batches) {
+        const parts = batch.partsByEntity.get(entityId);
+        if (!parts) continue;
+        for (const part of parts) {
+          if (!batch.mesh.getVisibleAt(part.instanceId)) continue;
+          uniqueParts.push({ batch, part });
+        }
+      }
+    }
+
+    if (uniqueParts.length === 0) {
+      return { exactObb: null, points: new Float32Array(0) };
+    }
+
+    // Fast exact OBB path for a single transformed template instance (e.g. MEP pipe/duct/node).
+    if (uniqueParts.length === 1 && uniqueParts[0]!.part.templateKey !== null) {
+      const { batch, part } = uniqueParts[0]!;
+      const localBox = batch.mesh.getBoundingBoxAt(part.geometryId, _tmpBox);
+      if (localBox && !localBox.isEmpty()) {
+        batch.mesh.getMatrixAt(part.instanceId, _tmpMat);
+        const exact = orientedBoxFromLocalBoxAndMatrix(localBox, _tmpMat);
+        if (exact) {
+          return { exactObb: exact, points: new Float32Array(0) };
+        }
+      }
+    }
+
+    // Count vertices first (cap sampling only for extraordinarily dense geometry > 24k verts).
+    let totalVerts = 0;
+    const ranges: {
+      batch: BatchRecord;
+      part: BatchPart;
+      vertexStart: number;
+      vertexCount: number;
+    }[] = [];
+    for (const { batch, part } of uniqueParts) {
+      const range = batch.mesh.getGeometryRangeAt(part.geometryId);
+      if (!range || range.vertexCount <= 0) continue;
+      ranges.push({
+        batch,
+        part,
+        vertexStart: range.vertexStart,
+        vertexCount: range.vertexCount,
+      });
+      totalVerts += range.vertexCount;
+    }
+    if (totalVerts === 0) {
+      return { exactObb: null, points: new Float32Array(0) };
+    }
+
+    const stride = totalVerts > 24_000 ? Math.ceil(totalVerts / 24_000) : 1;
+    const sampledCount = Math.ceil(totalVerts / stride);
+    const out = new Float32Array(sampledCount * 3);
+    const v = new THREE.Vector3();
+    let writeIdx = 0;
+    let globalIdx = 0;
+
+    for (const item of ranges) {
+      const posAttr = item.batch.mesh.geometry.getAttribute('position');
+      if (!posAttr) continue;
+      item.batch.mesh.getMatrixAt(item.part.instanceId, _tmpMat);
+      const end = item.vertexStart + item.vertexCount;
+      for (let vi = item.vertexStart; vi < end; vi++) {
+        if (globalIdx++ % stride !== 0) continue;
+        v.fromBufferAttribute(posAttr, vi).applyMatrix4(_tmpMat);
+        if (writeIdx + 2 < out.length) {
+          out[writeIdx++] = v.x;
+          out[writeIdx++] = v.y;
+          out[writeIdx++] = v.z;
+        }
+      }
+    }
+
+    return { exactObb: null, points: out.subarray(0, writeIdx) };
+  }
+
   setSpacesVisible(visible: boolean): void {
     this.spacesRoot.visible = visible;
   }
@@ -651,7 +745,7 @@ export class BatchedSceneRenderer {
       if (opacity === null) {
         batch.material.opacity = batch.spec.opacity;
         batch.material.transparent = batch.spec.transparent;
-        batch.material.depthWrite = !batch.spec.transparent;
+        batch.material.depthWrite = batch.spec.depthWrite;
       } else {
         const clamped = clamp(opacity, 0.05, 1.0);
         batch.material.opacity = clamped;
@@ -758,12 +852,17 @@ export class BatchedSceneRenderer {
     const bucketOpacity = transparent ? quantizeOpacity(rawOpacity) : 1;
 
     const isMepClosed = entityType === 'MepSegment' || entityType === 'MepNode';
+    const isSolidMass = entityType === 'Mass' && transparent && bucketOpacity >= 0.5;
     const frontSideOnly =
       styleOverride?.frontSideOnly !== undefined
         ? styleOverride.frontSideOnly
         : transparent
-          ? isMepClosed || doubleSided === false
+          ? isMepClosed || isSolidMass || doubleSided === false
           : doubleSided === false;
+    // Closed architectural massing volumes (e.g. conceptual towers at opacity ~0.65) write depth on front faces
+    // so transparent-pass edges stay cleanly occluded from behind and consistent from all 360° camera angles.
+    const depthWrite = !transparent || isSolidMass;
+    const renderOrder = !transparent ? 0 : isSpace ? 10 : isSolidMass ? 5 : 6;
 
     const roughness = Number((styleOverride?.rough ?? (isSpace ? 0.9 : 0.72)).toFixed(2));
     const metalness = Number(
@@ -776,6 +875,8 @@ export class BatchedSceneRenderer {
       kind,
       isSpace ? 'S' : 'M',
       transparent ? 'T' : 'O',
+      depthWrite ? 'DW' : 'NDW',
+      renderOrder,
       bucketOpacity.toFixed(2),
       frontSideOnly ? 'F' : 'D',
       roughness.toFixed(2),
@@ -788,6 +889,8 @@ export class BatchedSceneRenderer {
       kind,
       isSpace,
       transparent,
+      depthWrite,
+      renderOrder,
       opacity: bucketOpacity,
       frontSideOnly,
       roughness,
@@ -806,7 +909,7 @@ export class BatchedSceneRenderer {
       color: '#ffffff',
       opacity: spec.opacity,
       transparent: spec.transparent,
-      depthWrite: !spec.transparent,
+      depthWrite: spec.depthWrite,
       roughness: spec.roughness,
       metalness: spec.metalness,
       side: spec.frontSideOnly ? THREE.FrontSide : THREE.DoubleSide,
@@ -826,6 +929,7 @@ export class BatchedSceneRenderer {
     mesh.castShadow = spec.castShadow;
     mesh.receiveShadow = this.options.receiveShadow;
     mesh.sortObjects = spec.transparent;
+    mesh.renderOrder = spec.renderOrder;
     mesh.perObjectFrustumCulled = false;
 
     (spec.isSpace ? this.spacesRoot : this.root).add(mesh);
@@ -866,6 +970,7 @@ export class BatchedSceneRenderer {
     mesh.castShadow = batch.spec.castShadow;
     mesh.receiveShadow = this.options.receiveShadow;
     mesh.sortObjects = batch.spec.transparent;
+    mesh.renderOrder = batch.spec.renderOrder;
     mesh.perObjectFrustumCulled = false;
     parent.add(mesh);
 

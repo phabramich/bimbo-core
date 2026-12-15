@@ -4,6 +4,7 @@ import { Context, View } from './coordination';
 import { button, draft } from './forms';
 import { el } from './tools/helpers';
 import type { CameraPose } from './viewport';
+import type { SavedVisibility } from './visibility';
 
 interface SavedView {
   title: string;
@@ -23,6 +24,7 @@ interface SavedView {
   clashes: boolean;
   grid: boolean;
   rebar: boolean;
+  visibility?: SavedVisibility;
 }
 
 function valid(v: SavedView) {
