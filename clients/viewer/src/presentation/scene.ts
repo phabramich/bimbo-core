@@ -126,7 +126,7 @@ export function studio(
   scene.environmentRotation.x = scene.backgroundRotation.x = Math.PI / 2;
   scene.backgroundBlurriness = 0.035;
   let city: ReturnType<typeof district> | undefined;
-  const skies = new Map<string, Promise<T.CubeTexture>>();
+  const skies = new Map<string, Promise<T.Texture>>();
   let light = Light.Day,
     angle = -57,
     exposure = 1,
@@ -161,6 +161,7 @@ export function studio(
     city?.lighting(p.glow);
     interior.intensity = p.glow * span * 0.8;
     aim();
+    notice('');
     if (!skies.has(p.sky)) skies.set(p.sky, panorama(p.sky, signal));
     void skies
       .get(p.sky)!

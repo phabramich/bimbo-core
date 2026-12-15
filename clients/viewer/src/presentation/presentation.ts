@@ -7,6 +7,7 @@ import { Light, Shot, studio } from './scene';
 import { Finish } from './model';
 import { coordinates, example, mapCenter, fetchDistrict, readMap, valid, type Anchor } from './site';
 import { path } from './assets';
+import { getStandaloneHost } from '../standaloneHost';
 import './style.css';
 
 function toggle(label: string, initial: boolean, change: (show: boolean) => void) {
@@ -238,7 +239,11 @@ export function mount(
   originType.value = site ? 'model' : 'building';
   const actions = el('div', 'presentation-actions');
   let reset: HTMLButtonElement | undefined;
-  const local = import.meta.env.VITE_ENGLISH_ONLY === '1' ? null : button(tx('Example'), () => void load(Source.Demo));
+  // Use Street-level check in standalone too; hide Demo button when offline.
+  const local =
+    import.meta.env.VITE_ENGLISH_ONLY === '1' || getStandaloneHost() || location.protocol === 'file:'
+      ? null
+      : button(tx('Example'), () => void load(Source.Demo));
   const clear = button(tx('No map'), () => {
     pending?.abort();
     pending = undefined;
@@ -364,8 +369,11 @@ export function mount(
       }
     }
   }
-  if (!site) void load(Source.Demo);
-  else if (bundled) void load(Source.File, new File([bundled], 'district.osm.json'));
+  if (!site && local) void load(Source.Demo);
+  else if (!site) {
+    label.textContent = tx('Garden');
+    mapLabel.textContent = tx('No map loaded.');
+  } else if (bundled) void load(Source.File, new File([bundled], 'district.osm.json'));
   dialog.addEventListener('cancel', e => {
     if (!panel.hidden) {
       e.preventDefault();

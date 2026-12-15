@@ -72,7 +72,7 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
     string,
     {
       geometry: T.BufferGeometry[];
-      sample: Pick<RenderMesh, 'entityType' | 'materialId' | 'color' | 'opacity'>;
+      sample: Pick<RenderMesh, 'entityId' | 'entityType' | 'materialId' | 'color' | 'opacity' | 'aabb'>;
       isService: boolean;
     }
   >();
@@ -80,6 +80,24 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
   const panes: T.MeshStandardMaterial[] = [];
   let terrain = false;
   root.add(services);
+  const batchKey = (
+    m: Pick<RenderMesh, 'entityId' | 'entityType' | 'materialId' | 'color' | 'opacity'>,
+    isService: boolean,
+  ) => {
+    const category = catalog.get(m.materialId ?? '')?.category;
+    const glass = category === 'glass' || (m.opacity < 0.65 && m.entityType === 'Opening');
+    // Keep non-glass translucent volumes (e.g. Mass towers) separated per entity so Three.js
+    // sorts them accurately back-to-front from any camera angle instead of baking one static merge order.
+    const perEntity = !glass && m.opacity < 1;
+    return JSON.stringify([
+      perEntity ? m.entityId : '',
+      m.entityType,
+      m.materialId,
+      m.color,
+      m.opacity,
+      isService,
+    ]);
+  };
   for (const m of plan.meshes) {
     if (m.entityType === 'Space' || m.indices.length < 3) continue;
     const isService = m.entityType.startsWith('Mep') || fittings.has(m.entityId);
@@ -88,7 +106,7 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
     whole.union(box);
     if (!['Terrain', 'SiteElement', 'Footing', 'Reinforcement'].includes(m.entityType) && !isService)
       bounds.union(box);
-    const key = JSON.stringify([m.entityType, m.materialId, m.color, m.opacity, isService]);
+    const key = batchKey(m, isService);
     const batch = batches.get(key) ?? { geometry: [], sample: m, isService };
     batch.geometry.push(surface(m));
     batches.set(key, batch);
@@ -104,7 +122,7 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
       whole.union(box);
       if (!['Terrain', 'SiteElement', 'Footing', 'Reinforcement'].includes(inst.entityType) && !isService)
         bounds.union(box);
-      const key = JSON.stringify([inst.entityType, inst.materialId, inst.color, inst.opacity, isService]);
+      const key = batchKey(inst, isService);
       const batch = batches.get(key) ?? { geometry: [], sample: inst, isService };
       batch.geometry.push(surfaceFromTemplate(tmpl, inst.transform));
       batches.set(key, batch);
@@ -114,14 +132,18 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
     const category = catalog.get(m.materialId ?? '')?.category;
     const glass = category === 'glass' || (m.opacity < 0.65 && m.entityType === 'Opening');
     const metal = category === 'steel' || category === 'aluminum';
+    const translucentVolume = !glass && m.opacity < 1;
     const mat = new T.MeshStandardMaterial({
       color: m.color || '#dddad3',
-      side: T.DoubleSide,
+      side: translucentVolume ? T.FrontSide : T.DoubleSide,
       roughness: metal ? 0.36 : 0.78,
       metalness: metal ? 0.64 : 0.02,
       opacity: m.opacity,
       transparent: m.opacity < 1,
       depthWrite: m.opacity >= 1,
+      polygonOffset: translucentVolume,
+      polygonOffsetFactor: translucentVolume ? 1 : 0,
+      polygonOffsetUnits: translucentVolume ? 1 : 0,
       forceSinglePass: true,
     });
     if (glass) {
@@ -164,10 +186,22 @@ export function building(plan: RenderPlan, materials: EntityRecord[], maps: Maps
     }
     const merged = mergeGeometries(geometry);
     geometry.forEach(g => g.dispose());
+    const parentGroup = isService ? services : root;
     const mesh = new T.Mesh(merged, mat);
+    if (translucentVolume) {
+      // Three.js sorts transparent meshes by object.matrixWorld position, not boundingSphere.center.
+      // Recenter geometry around its AABB center so back-to-front sorting uses true depth from the camera.
+      const cx = (m.aabb.min[0] + m.aabb.max[0]) * 0.5;
+      const cy = (m.aabb.min[1] + m.aabb.max[1]) * 0.5;
+      const cz = (m.aabb.min[2] + m.aabb.max[2]) * 0.5;
+      merged.translate(-cx, -cy, -cz);
+      mesh.position.set(cx, cy, cz);
+    }
+    const underground = translucentVolume && m.aabb.max[2] <= 0.05;
+    mesh.renderOrder = glass ? 6 : underground ? 3 : translucentVolume ? 5 : 0;
     mesh.castShadow = !glass && m.opacity > 0.6;
     mesh.receiveShadow = true;
-    (isService ? services : root).add(mesh);
+    parentGroup.add(mesh);
   }
   for (const ref of plan.instances ?? []) {
     bounds.expandByPoint(new T.Vector3(...ref.bbox.min)).expandByPoint(new T.Vector3(...ref.bbox.max));

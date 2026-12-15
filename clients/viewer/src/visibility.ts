@@ -255,6 +255,64 @@ export class VisibilityManager {
     return this.hide(id) ? 'hidden' : 'unchanged';
   }
 
+  areAllHidden(ids: readonly string[]): boolean {
+    if (ids.length === 0) return false;
+    let checked = 0;
+    for (const id of ids) {
+      if (this.typeOf.get(id) === 'Site') continue;
+      checked++;
+      if (!this.isHidden(id)) return false;
+    }
+    return checked > 0;
+  }
+
+  hideMany(ids: readonly string[]): number {
+    const toHide = ids.filter((id) => this.typeOf.get(id) !== 'Site' && !this.isHidden(id));
+    if (toHide.length === 0) return 0;
+    this.pushHistory();
+    for (const id of toHide) {
+      if (this.isolatedIds && this.isolatedIds.has(id) && this.isolatedIds.size > 1) {
+        this.isolatedIds.delete(id);
+      } else {
+        this.hiddenIds.add(id);
+      }
+    }
+    this.rebuildCaches();
+    return toHide.length;
+  }
+
+  showMany(ids: readonly string[]): number {
+    const toShow = ids.filter((id) => this.isHidden(id));
+    if (toShow.length === 0) return 0;
+    this.pushHistory();
+    for (const id of toShow) {
+      this.hiddenIds.delete(id);
+      const chain: string[] = [];
+      let cursor: string | null | undefined = id;
+      while (cursor) {
+        chain.push(cursor);
+        cursor = this.parentOf.get(cursor);
+      }
+      for (let i = chain.length - 1; i >= 1; i--) {
+        const anc = chain[i]!;
+        const nextTowardTarget = chain[i - 1]!;
+        if (this.hiddenIds.has(anc)) {
+          this.hiddenIds.delete(anc);
+          for (const sibling of this.childrenOf.get(anc) ?? []) {
+            if (sibling !== nextTowardTarget) this.hiddenIds.add(sibling);
+          }
+        }
+      }
+      const ty = this.typeOf.get(id);
+      if (ty && this.hiddenTypes.has(ty)) this.hiddenTypes.delete(ty);
+      if (this.isolatedIds !== null && this.expandedIsolated && !this.expandedIsolated.has(id)) {
+        this.isolatedIds.add(id);
+      }
+    }
+    this.rebuildCaches();
+    return toShow.length;
+  }
+
   isolate(id: string): 'isolated' | 'cleared' {
     if (this.isIsolatedTarget(id)) {
       this.showAll();

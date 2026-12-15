@@ -905,6 +905,18 @@ const ru: Record<string, string> = {
   'All objects visible': 'Все объекты показаны',
   'Hide category': 'Скрыть категорию',
   'Show category': 'Показать категорию',
+  'Actions': 'Действия',
+  'Object is hidden': 'Объект скрыт',
+  'Cut at storey': 'Разрезать по этажу',
+  'Cut through object': 'Разрезать по объекту',
+  'Clear sections': 'Снять сечения',
+  'Select parent · ': 'Выбрать родителя · ',
+  'Select storey · ': 'Выбрать этаж · ',
+  'Copy ID': 'Скопировать ID',
+  'Copied ID': 'ID скопирован',
+  'Measure distance': 'Измерить расстояние',
+  'Section Z · ': 'Сечение Z · ',
+  'Sections cleared': 'Сечения сняты',
 };
 export function t(label: string): string {
   if (englishOnly) return label;

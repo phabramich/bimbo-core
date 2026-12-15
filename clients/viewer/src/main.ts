@@ -246,7 +246,12 @@ export function bootstrap(): void {
   document.addEventListener(
     'pointerdown',
     (ev) => {
-      if (!ui.contextMenu.hidden && ev.target instanceof Node && !ui.contextMenu.contains(ev.target)) {
+      if (
+        !ui.contextMenu.hidden &&
+        ev.target instanceof Node &&
+        !ui.contextMenu.contains(ev.target) &&
+        !(ev.target instanceof Element && ev.target.closest('.inspector-more'))
+      ) {
         closeContextMenu();
       }
     },
@@ -583,10 +588,82 @@ export function bootstrap(): void {
     }
   };
 
-  const openContextMenu = (entityId: string | null, clientX: number, clientY: number) => {
+  const toggleEntityGroupVisibility = (ids: string[], label: string) => {
+    const allHidden = vis.areAllHidden(ids);
+    if (allHidden) {
+      vis.showMany(ids);
+      showToast(tx('Show all ') + label);
+    } else {
+      vis.hideMany(ids);
+      if (state.selectedEntityId && vis.isHidden(state.selectedEntityId)) {
+        keepHiddenSelection = false;
+        void selectEntity(null);
+      }
+      showToast(tx('Hide all ') + label);
+    }
+    if (!vis.isActive()) onlyHiddenInTree = false;
+    updateView();
+    renderInspector();
+  };
+
+  const copyEntityId = (id: string) => {
+    const done = () => showToast(tx('Copied ID') + ' · ' + id);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(id).then(done, () => {
+        const ta = document.createElement('textarea');
+        ta.value = id;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.append(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        done();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = id;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      done();
+    }
+  };
+
+  const applyZCut = (z: number) => {
+    const rounded = Math.round(z * 1000) / 1000;
+    const next = cuts.read().filter((c) => c.axis !== 2);
+    next.push({ axis: 2, position: rounded, flip: false });
+    cuts.restore(next);
+    updateView();
+    showToast(tx('Section Z · ') + rounded.toFixed(2) + ' ' + tx('m'));
+  };
+
+  const clearAllSections = () => {
+    if (cuts.read().length === 0) return;
+    cuts.restore([]);
+    updateView();
+    showToast(tx('Sections cleared'));
+  };
+
+  const openContextMenu = (
+    entityId: string | null,
+    clientX: number,
+    clientY: number,
+    anchorRight = false,
+  ) => {
     ui.contextMenu.replaceChildren();
-    const addItem = (label: string, artwork: string, run: () => void, shortcut = '') => {
-      const btn = el('button', 'context-menu-item');
+    const addItem = (
+      label: string,
+      artwork: string,
+      run: () => void,
+      shortcut = '',
+      danger = false,
+    ) => {
+      const btn = el('button', `context-menu-item${danger ? ' danger' : ''}`);
       btn.setAttribute('role', 'menuitem');
       btn.append(icon(artwork), el('span', '', label));
       if (shortcut) btn.append(el('kbd', '', shortcut));
@@ -596,17 +673,68 @@ export function bootstrap(): void {
       };
       ui.contextMenu.append(btn);
     };
+    const addSep = () => {
+      if (ui.contextMenu.lastElementChild && ui.contextMenu.lastElementChild.tagName !== 'HR') {
+        ui.contextMenu.append(el('hr'));
+      }
+    };
 
+    const hasSections = cuts.read().length > 0;
     const target = entityId ? state.entities.find((e) => e.id === entityId) : null;
     if (target) {
       if (state.selectedEntityId !== target.id) {
+        keepHiddenSelection = vis.isHidden(target.id, target.type);
         void selectEntity(target.id);
       }
-      const typeLabel = words(target.type);
+      const typeLabel = target.type === 'Space' ? tx('Room') : words(target.type).replace('Mep ', 'MEP ');
       const header = el('div', 'context-menu-title', `${typeLabel} · ${target.name || target.id}`);
       ui.contextMenu.append(header);
-      addItem(tx('Focus on object'), 'fit', () => focusTarget(target.id), '0');
+
+      addItem(
+        tx('Focus on object'),
+        'fit',
+        () => {
+          if (vis.isHidden(target.id, target.type)) showEntity(target.id);
+          focusTarget(target.id);
+        },
+        '0',
+      );
+
+      const floorId = storeyIndex(state.entities)(target.id);
+      const levels = collectAllStoreys(state.summary);
+      const level = floorId ? levels.find((s) => s.id === floorId) : undefined;
+      if (floorId && !['Storey', 'Roof', 'Zone'].includes(target.type)) {
+        addItem(tx('Open floor plan'), 'plan', () => {
+          void openSvgModal(floorId).then(() => {
+            if (state.selectedEntityId === target.id) sheet.focus(target.id);
+          });
+        });
+      }
+      if (level) {
+        const cutZ = level.elevation + Math.max(0.5, level.height - 0.15);
+        addItem(tx('Cut at storey'), 'section', () => applyZCut(cutZ));
+      } else if (target.aabb && target.aabb.max[2] - target.aabb.min[2] > 0.25) {
+        const cutZ = target.aabb.min[2] + (target.aabb.max[2] - target.aabb.min[2]) * 0.55;
+        addItem(tx('Cut through object'), 'section', () => applyZCut(cutZ));
+      }
+
+      if (level && level.id !== target.id) {
+        addItem(tx('Select storey · ') + (level.name || level.id), 'up', () => {
+          keepHiddenSelection = vis.isHidden(level.id, 'Storey');
+          void selectEntity(level.id);
+        });
+      } else if (target.parent) {
+        const parentEnt = state.entities.find((e) => e.id === target.parent);
+        if (parentEnt && parentEnt.type !== 'Site') {
+          addItem(tx('Select parent · ') + (parentEnt.name || parentEnt.id), 'up', () => {
+            keepHiddenSelection = vis.isHidden(parentEnt.id, parentEnt.type);
+            void selectEntity(parentEnt.id);
+          });
+        }
+      }
+
       if (target.type !== 'Site') {
+        addSep();
         const isHidden = vis.isHidden(target.id, target.type);
         addItem(
           isHidden ? tx('Show') : tx('Hide'),
@@ -621,40 +749,73 @@ export function bootstrap(): void {
           () => isolateEntity(target.id),
           'I',
         );
-        const typeCount = state.entities.filter((e) => e.type === target.type).length;
-        if (typeCount > 1 && !['Building', 'Section', 'Storey'].includes(target.type)) {
+
+        let sameTypeCount = 0;
+        if (target.typeId) {
+          const sameTypeIds = state.entities
+            .filter((e) => e.typeId === target.typeId)
+            .map((e) => e.id);
+          sameTypeCount = sameTypeIds.length;
+          if (sameTypeCount > 1) {
+            const typeName = name(target.typeId);
+            const allHidden = vis.areAllHidden(sameTypeIds);
+            addItem(
+              `${allHidden ? tx('Show all ') : tx('Hide all ')}${typeName} (${sameTypeCount})`,
+              allHidden ? 'eye' : 'eyeOff',
+              () => toggleEntityGroupVisibility(sameTypeIds, typeName),
+            );
+          }
+        }
+
+        const catCount = state.entities.filter((e) => e.type === target.type).length;
+        if (
+          catCount > 1 &&
+          catCount > sameTypeCount &&
+          !['Building', 'Section', 'Storey'].includes(target.type)
+        ) {
           const catHidden = vis.isTypeHidden(target.type);
           addItem(
-            (catHidden ? tx('Show all ') : tx('Hide all ')) + typeLabel,
+            `${catHidden ? tx('Show all ') : tx('Hide all ')}${typeLabel} (${catCount})`,
             catHidden ? 'eye' : 'eyeOff',
             () => toggleCategoryVisibility(target.type),
           );
         }
       }
-      const floorId = storeyIndex(state.entities)(target.id);
-      if (floorId && !['Storey', 'Roof', 'Zone'].includes(target.type)) {
-        addItem(tx('Open floor plan'), 'plan', () => {
-          void openSvgModal(floorId).then(() => {
-            if (state.selectedEntityId === target.id) sheet.focus(target.id);
-          });
-        });
+
+      addSep();
+      if (!englishOnly) {
+        addItem(tx('Element links'), 'browse', () => void design(target.id));
       }
+      addItem(tx('Copy ID'), 'copy', () => copyEntityId(target.id));
       if (editing && target.type !== 'Site') {
-        ui.contextMenu.append(el('hr'));
-        addItem(tx('Delete…'), 'trash', () => void requestDeletion(target.id), 'Del');
-      }
-      if (vis.isActive() || vis.canUndo()) {
-        ui.contextMenu.append(el('hr'));
+        addItem(tx('Delete…'), 'trash', () => void requestDeletion(target.id), 'Del', true);
       }
     } else {
       addItem(tx('Fit model'), 'fit', () => viewport.fitToModel(), '0');
+      addItem(tx('Isometric'), 'model', () => viewport.setViewPreset('iso'));
+      addItem(tx('Top'), 'plan', () => viewport.setViewPreset('top'));
+      const isOrtho = viewport.getCameraMode() === 'orthographic';
+      addItem(
+        isOrtho ? tx('Perspective') : tx('Orthographic'),
+        'settings',
+        () => (isOrtho ? ui.perspBtn.click() : ui.orthoBtn.click()),
+      );
+      if (sdkHandle?.getTool('tape')) {
+        addItem(tx('Measure distance'), 'tape', () => sdkHandle?.sdk.setActiveTool('tape'), 'M');
+      }
     }
 
-    if (vis.isActive()) {
-      addItem(tx('Show all hidden'), 'eye', showAllHidden, 'Alt+H');
-    }
-    if (vis.canUndo()) {
-      addItem(tx('Undo hide'), 'undo', undoVisibility);
+    if (vis.isActive() || vis.canUndo() || hasSections) {
+      addSep();
+      if (vis.isActive()) {
+        addItem(tx('Show all hidden'), 'eye', showAllHidden, 'Alt+H');
+      }
+      if (vis.canUndo()) {
+        addItem(tx('Undo hide'), 'undo', undoVisibility);
+      }
+      if (hasSections) {
+        addItem(tx('Clear sections'), 'section', clearAllSections);
+      }
     }
 
     if (ui.contextMenu.childElementCount === 0) return;
@@ -662,7 +823,8 @@ export function bootstrap(): void {
     ui.contextMenu.style.left = '0px';
     ui.contextMenu.style.top = '0px';
     const rect = ui.contextMenu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8));
+    const preferredLeft = anchorRight ? clientX - rect.width : clientX;
+    const left = Math.max(8, Math.min(preferredLeft, window.innerWidth - rect.width - 8));
     const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8));
     ui.contextMenu.style.left = `${Math.round(left)}px`;
     ui.contextMenu.style.top = `${Math.round(top)}px`;
@@ -858,6 +1020,11 @@ export function bootstrap(): void {
       }
       focusTarget(item.id);
     });
+    row.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openContextMenu(item.id, ev.clientX, ev.clientY);
+    });
     return row;
   };
 
@@ -922,18 +1089,16 @@ export function bootstrap(): void {
       zoneRooms.find((r) => r.storeyId === state.storeyFilter)?.storeyId ??
       zoneRooms[0]?.storeyId;
     const level = levels.find((s) => s.id === floor);
-    const focusBtn = el('button', 'btn', tx('Focus'));
-    focusBtn.title = tx('Focus on object') + ' (0)';
-    focusBtn.addEventListener('click', () => {
-      if (ui.svgBackdrop.classList.contains('open')) {
-        if (!sheet.focus(entity.id)) showToast(tx('Object is outside this plan or on a hidden layer.'));
-        return;
-      }
-      if (vis.isHidden(entity.id, entity.type)) showEntity(entity.id);
-      focusTarget(entity.id);
-    });
     const typeLabel = entity.type === 'Space' ? tx('Room') : words(entity.type).replace('Mep ', 'MEP ');
-    badgeRow.append(el('span', 'type-pill', typeLabel), focusBtn);
+    const inspectorActions = el('div', 'inspector-actions');
+    if (planOpen) {
+      const focusPlanBtn = el('button', 'btn', tx('Focus'));
+      focusPlanBtn.title = tx('Focus on object') + ' (0)';
+      focusPlanBtn.addEventListener('click', () => {
+        if (!sheet.focus(entity.id)) showToast(tx('Object is outside this plan or on a hidden layer.'));
+      });
+      inspectorActions.append(focusPlanBtn);
+    }
     if (floor && !['Storey', 'Roof', 'Zone'].includes(entity.type)) {
       const locate = el('button', 'btn', planOpen ? tx('See in 3D') : tx('On plan'));
       locate.onclick = async () => {
@@ -955,8 +1120,25 @@ export function bootstrap(): void {
         }
         renderInspector();
       };
-      badgeRow.append(locate);
+      inspectorActions.append(locate);
     }
+    if (!planOpen) {
+      const moreBtn = el('button', 'btn inspector-more');
+      moreBtn.append(icon('more'));
+      moreBtn.title = tx('Actions');
+      moreBtn.setAttribute('aria-label', tx('Actions'));
+      moreBtn.setAttribute('aria-haspopup', 'menu');
+      moreBtn.onclick = () => {
+        if (!ui.contextMenu.hidden) {
+          closeContextMenu();
+          return;
+        }
+        const rect = moreBtn.getBoundingClientRect();
+        openContextMenu(entity.id, rect.right, rect.bottom + 4, true);
+      };
+      inspectorActions.append(moreBtn);
+    }
+    badgeRow.append(el('span', 'type-pill', typeLabel), inspectorActions);
     const floorOverview = entity.type === 'Storey' || entity.type === 'Zone';
     const contents =
       level && floorOverview ? describe(level, zoneRooms.length ? zoneRooms : schedules.report.rooms) : null;
@@ -1041,38 +1223,15 @@ export function bootstrap(): void {
         header.append(open);
       }
     }
-    if (entity.type !== 'Site' && !planOpen) {
-      const visRow = el('div', 'vis-actions');
-      visRow.setAttribute('role', 'group');
-      visRow.setAttribute('aria-label', tx('Visibility'));
-      const isHidden = vis.isHidden(entity.id, entity.type);
-      const hideBtn = button(isHidden ? tx('Show') : tx('Hide'), () => toggleEntityVisibility(entity.id));
-      hideBtn.prepend(icon(isHidden ? 'eye' : 'eyeOff'));
-      hideBtn.title = (isHidden ? tx('Show object') : tx('Hide object')) + ' (Shift+H)';
-      hideBtn.setAttribute('aria-pressed', String(isHidden));
-
-      const isIsolated = vis.isIsolatedTarget(entity.id);
-      const isolateBtn = button(isIsolated ? tx('End isolation') : tx('Isolate'), () => isolateEntity(entity.id));
-      isolateBtn.prepend(icon('isolate'));
-      isolateBtn.title = (isIsolated ? tx('End isolation') : tx('Isolate')) + ' (I)';
-      isolateBtn.setAttribute('aria-pressed', String(isIsolated));
-      visRow.append(hideBtn, isolateBtn);
-
-      const typeCount = state.entities.filter((e) => e.type === entity.type).length;
-      if (typeCount > 1 && !['Building', 'Section', 'Storey'].includes(entity.type)) {
-        const catHidden = vis.isTypeHidden(entity.type);
-        const catBtn = button(
-          (catHidden ? tx('Show all ') : tx('Hide all ')) + typeLabel,
-          () => toggleCategoryVisibility(entity.type),
-        );
-        catBtn.prepend(icon(catHidden ? 'eye' : 'eyeOff'));
-        catBtn.setAttribute('aria-pressed', String(catHidden));
-        visRow.append(catBtn);
-      }
-      header.append(visRow);
+    if (entity.type !== 'Site' && !planOpen && vis.isHidden(entity.id, entity.type)) {
+      const banner = el('div', 'hidden-banner');
+      banner.append(
+        el('span', '', tx('Object is hidden')),
+        button(tx('Show'), () => showEntity(entity.id)),
+      );
+      header.append(banner);
     }
     ui.inspectorHost.append(header);
-    if (!englishOnly) ui.inspectorHost.append(button(tx('Element links'),()=>void design(entity.id)));
     const canChange=editing && sdkHandle?.sdk.getActiveTool()==='select';
     const row=canChange && entity.type!=='Site'?el('div','edit-row'):null;
     if(row)ui.inspectorHost.append(row);
