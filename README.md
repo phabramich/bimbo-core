@@ -2,19 +2,27 @@
 
 [Download an editable building](https://github.com/phabramich/bimbo-core/releases/download/swiss-dwellings-18565/swiss-dwellings-18565.bimbo.html) · [Run locally](examples/coordination.md) · [Model specification](docs/SPEC.md) · [BIMbo Factory](https://github.com/phabramich/bimbo-factory)
 
-BIMbo Core is a Rust engine and browser editor for building information models. An architect can move a wall in the editor while an AI agent works out a new duct route in the same model. Both work with the same walls, rooms and systems, and every saved change has a revision.
+**BIMbo Core is a building information model format and a transactional engine written in Rust.** The format describes a building as a set of related elements with stable IDs. The engine validates changes, records each revision and lets you recover earlier work. Studio, the browser editor, is one client of that engine. Programs and AI agents can use it directly.
+
+## What changes when agents do the modelling?
+
+In software, it has become practical to ask an agent to implement an idea just to see whether it works. We expect the same shift in architecture and engineering. As the cost of modelling another option falls, the most valuable design work moves upstream to framing the question and downstream to judging the result.
+
+Take the water supply for a residential tower. Could moving a riser reduce the number of openings through structural walls? A useful comparison needs two routes through the same building, the same apartments served and a record of what else changed. Fewer openings might come at the cost of longer pipe runs or a valve nobody can reach.
+
+That changes what we want on screen. We expect to spend less time drawing every segment by hand. We still need to follow a route through a section, measure a clearance, correct a connection and point a colleague to the exact place where a decision is needed. **The model has to be easy to inspect, question and correct.**
+
+It also changes what we need to keep. A team may want to try three routes, take one further and return to a discarded option when the brief changes. Each alternative needs a known starting point. Each revision needs a record of the checks it passed and the decisions people made about it.
 
 [![Northlight Studio in BIMbo, with the roof omitted to show the ductwork and structural frame](docs/journal/coordination/studio.jpg)](examples/coordination.md)
 
-## Why we're building it
+## One model, many alternatives
 
-“Could we raise the ceiling here?” is a quick question. Answering it might take an engineer half a day. Someone has to try another route for the supply duct, check it against the beams and work out how much headroom that actually buys.
+**Core records the history of one model.** A transaction names its starting revision and replaces or deletes whole elements. A pipe, its end nodes and the opening it passes through can change together. The engine checks the resulting model before accepting the entire transaction. A stale write fails. Undo and redo append new revisions, so the history survives a correction. Plans, 3D geometry and schedules are views of that same model.
 
-In software, AI agents have made it cheap enough to implement an idea just to find out whether it's worth keeping. We expect a similar shift in architecture and engineering. When a team can afford to model several answers to the same question, more of the design work goes into deciding **which alternatives to try, what to hold fixed and how to judge the result**.
+**[BIMbo Factory](https://github.com/phabramich/bimbo-factory) tracks the tree of alternatives.** Branches share a common ancestor. Reviewers can compare quantities and geometry, pin a discussion to an element and merge the chosen proposal. A team can require automated checks for clashes and project standards before a merge. The [Swiss Dwellings review](https://github.com/phabramich/bimbo-factory#run-the-demo) shows a saved proposal for water supply and drainage.
 
-That changes what we want from a BIM tool. An agent needs to read a beam's position, propose a change and check it against the building. An engineer needs to see exactly where the duct went and be able to undo the change. If the beam moved in the meantime, both need to know.
-
-Core gives every element a stable ID. A proposed edit names the revision it was based on. The engine validates the whole change and rejects stale writes. Plans, 3D views and quantity reports all come from the same model. [BIMbo Factory](https://github.com/phabramich/bimbo-factory) adds branches and design reviews so a team can keep several options open.
+Core can run in a browser with WebAssembly, locally with SQLite or on a shared server. Multiple clients can submit edits over HTTP and follow revisions over WebSocket. That gives a cloud application a basis for multi-user editing. The bundled server listens on localhost by default. A hosted deployment needs its own authentication and access controls.
 
 ## Try it locally
 
@@ -36,15 +44,16 @@ To start from scratch, choose **BIMbo → New project**. The editor and the loca
 
 For a larger example, open [Swiss Dwellings · Building 18565](examples/swiss-dwellings/). This 22-level model was adapted from [Archilyse’s Swiss Dwellings v3.0.0](https://doi.org/10.5281/zenodo.7788422) by Matthias Standfest and co-authors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The example includes [conversion notes and full credits](examples/swiss-dwellings/README.md#attribution).
 
-## Working in the editor
+<details>
+<summary><strong>Studio guide</strong> · Inspect, edit and share models</summary>
 
-Choose **BIMbo → Language** for English, German, Spanish, French, Russian or Simplified Chinese. Studio remembers the selection in this browser. Use `?lang=fr` to share a view in a particular language. Model names and IDs stay as authored.
+## Working in the editor
 
 The [light workspace](docs/journal/2026-12-12-modeling-workspace.md) opens to the building. Pick an object for its dimensions, open **Browse** for rooms and systems, or press **⌘K** / **Ctrl+K** to find an object or tool. In **Edit model**, use **Create** for drawing tools and extensions registered with `window.bimbo.registerTool`. They are also available in search.
 
 ### Review a model with an agent
 
-The compact toolbar has **Select** (V), **Pan** (H), **Tape** (T), **Sections** and **Exploded view**. Find **Checks** beside **Browse** or in the sidebar. Click an active tool again to hide or reopen its right-hand settings without losing points. Use **Alt** to bypass snapping. **View settings** contains zoom, fit, camera presets and saved views. The **BIMbo** menu contains project overview and refresh, command search, full screen where supported, and the language selector. Switching languages reloads the document. Finish any drawing tool first.
+The compact toolbar has **Select** (V), **Pan** (H), **Tape** (T), **Sections** and **Exploded view**. Find **Checks** beside **Browse** or in the sidebar. Click an active tool again to hide or reopen its right-hand settings without losing points. Use **Alt** to bypass snapping. **View settings** contains zoom, fit, camera presets and saved views. The **BIMbo** menu contains project overview and refresh, command search, and full screen where supported.
 
 Toggle **Exploded view** to separate storeys on the same canvas. Adjust the extra spacing between levels from 0 to 5 m, or toggle **Open facade**. Pick a level number for its rooms and plan. Pick an object to locate it on the mini-plan. Toggle the stack again to return to the original camera and storey filter. Measurement and drawing automatically restore model coordinates.
 
@@ -98,6 +107,8 @@ Open an existing project in view mode. Use **New project** to create storeys and
 See the [architect workflow notes](docs/journal/2026-12-12-architect-workflows.md) for limits and browser tests.
 
 The [coordination review](docs/journal/2026-12-12-coordination.md) covers the workflows, read API, verified results, current limits and next design priorities.
+
+</details>
 
 ## Architecture (4 layers)
 

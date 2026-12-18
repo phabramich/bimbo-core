@@ -8,7 +8,7 @@ One building from site 11891, with 22 levels, 956 spaces, 116 dwellings and 1,14
 
 ## Open offline
 
-[Download the editable HTML file](https://github.com/phabramich/bimbo-core/releases/download/swiss-dwellings-18565/swiss-dwellings-18565.bimbo.html) and open it in a desktop browser. The file includes the model, editor and WebAssembly engine. No server or installation is required. Use **Save** before closing the tab or changing languages.
+[Download the editable HTML file](https://github.com/phabramich/bimbo-core/releases/download/swiss-dwellings-18565/swiss-dwellings-18565.bimbo.html) and open it in a desktop browser. The file includes the model, editor and WebAssembly engine. No server or installation is required. Use **Save** before closing the tab.
 
 ## Open in Studio
 
@@ -20,7 +20,7 @@ target/debug/bimbo --db "$db" import examples/swiss-dwellings/18565.bim.json --i
 target/debug/bimbo --db "$db" serve --viewer-dir clients/viewer/dist --port 7418
 ```
 
-Open [Building 18565](http://127.0.0.1:7418/?doc=sd18565&lang=en). Try comparing the plans at +6.76 m and +23.50 m. The centres of openings `open:50737-281` and `open:50765-222` differ by about 21 mm in the source geometry. The data alone cannot tell us why.
+Open [Building 18565](http://127.0.0.1:7418/?doc=sd18565). Try comparing the plans at +6.76 m and +23.50 m. The centres of openings `open:50737-281` and `open:50765-222` differ by about 21 mm in the source geometry. The data alone cannot tell us why.
 
 ## What was reconstructed
 
@@ -33,3 +33,9 @@ Slab thicknesses, material assemblies, colours, railing profiles and type assign
 Adapted from [Swiss Dwellings, version 3.0.0](https://doi.org/10.5281/zenodo.7788422), published by Archilyse AG on Zenodo in 2023. Authors are Matthias Standfest, Michael Franzen, Yvonne Schröder, Luis Gonzalez Medina, Yarilo Villanueva Hernandez, Jan Hendrik Buck, Yen-Ling Tan, Milena Niedzwiecka and Rachele Colmegna.
 
 The dataset and this adapted model are distributed under [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). Keep this credit, the source and license links, and a description of changes with copies of the model. This directory contains no Archilyse software.
+
+## Reusing the example
+
+The [Zenodo record for v3.0.0](https://zenodo.org/records/7788422) identifies the data license as CC BY 4.0. [Sections 2–4](https://creativecommons.org/licenses/by/4.0/legalcode.en) permit redistribution and adaptation, including commercial use. This covers the dataset rights involved in sharing this converted building, rendering it in screenshots or adding a proposed design. Include the attribution above and describe your own changes. Do not imply that the authors endorse the design or restrict the rights granted by the license.
+
+This permission concerns the dataset. It does not license the software that produced it or clear unrelated third-party rights.
