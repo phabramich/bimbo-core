@@ -148,6 +148,7 @@ try {
 const id=values.item || (await bim.query({types:['Mass']})).items[0].id;
 const {entity}=await bim.inspect(id);
 const {revision}=await bim.report('checks');
+if(typeof bim.plan!=='boolean') throw Error('Missing floor plan visibility flag');
 return {message:[typeof window,typeof fetch,typeof document,typeof localStorage,typeof bim.commit].join(','),
 metrics:[{label:'Revision',value:revision}],rows:[{label:entity.name,id,value:entity.form.height}],set:{item:id}};`,
       },

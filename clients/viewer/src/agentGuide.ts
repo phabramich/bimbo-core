@@ -5,11 +5,32 @@
 export type GuideTopic =
   | 'all'
   | 'overview'
+  | 'explore'
   | 'workflow'
   | 'geometry'
   | 'intents'
   | 'patch'
   | 'examples';
+
+const EXPLORE = {
+  usage: 'Call bimbo_explore with a path OR code. Paths are virtual views over the same document. No navigation is required before writing.',
+  paths: ['/', '/tree/{parentId}', '/types', '/types/Wall', '/entities/{id}/placement/width',
+    '/guide/examples', '/schema/intent/createWall/properties', '/reports/checks/diagnostics'],
+  find: { path: '/entities', grep: 'width', limit: 10 },
+  sample: 'On a model listing use limit:1 to see up to 20 real field paths from one object. On a directory fields:["key"] lists only names, fields:["value.code"] extracts report codes.',
+  select: { path: '/types/Opening', where: [
+    { field: 'kind', op: '=', value: 'door' }, { field: 'placement.width', op: '<', value: 0.8 },
+  ], fields: ['id', 'parent', 'placement.width', 'storey.elevation'], limit: 10 },
+  count: { path: '/types/Opening', where: [{ field: 'kind', op: '=', value: 'door' }], count: true },
+  filter: 'Use filter for types, parentId, storeyId, buildingId, sectionId, zoneId, systemId, typeId, nameContains, bbox, mark, domain, structuralOnly, asOfPhaseId. Lengths in meters.',
+  search: 'grep shows the first matching key or value per entity. where combines =, !=, contains, exists and numeric comparisons on canonical fields. Missing fields fail except exists:false. fields returns only requested columns, accepts dotted paths, array indices and storey.* via ownership. Missing columns are null.',
+  next: 'Default 20, max 100. Pass result.next unchanged until null, even for an empty page. Offset counts candidates, not hits. Unknown total is null. With count:true sum result.count over pages. Restart if revision changes.',
+  code: 'let n = 0; for await (const rows of bim.pages("Opening", {}, 500)) n += rows.filter(o => o.kind === "door").length; return n',
+  ownership: 'Use (await bim.storeyOf(entity))?.elevation for the owning floor. Follow parent links. Never infer ownership from an ID.',
+  helpers: 'await bim.page(path, options), bim.pages(type, filter, size) via for await (full entities), bim.get(id), bim.storeyOf(entity), bim.query(filter) (compact by default, use compact:false for details), bim.inspect(id), bim.summary(), bim.report(name), bim.schema(type, entity=false), bim.design(options), bim.plan(intent).',
+  preview: 'bim.plan(intent) in code returns counts and up to 20 IDs per change kind. Use bim.plan(intent,{compact:false}) to filter full diagnostics in code. bimbo_plan, bimbo_commit and window.bimbo.plan default to full, accept compact:true.',
+  limits: 'Read-only JavaScript body. Return JSON up to 16000 bytes. Up to 32 reads. No network, DOM or writes. Use bimbo_plan and bimbo_commit separately.',
+};
 
 const OVERVIEW = {
   format: 'bimbo',
@@ -463,6 +484,8 @@ const EXAMPLES = {
 export function getAgentGuide(topic: string = 'all'): Record<string, unknown> {
   const key = (topic || 'all').toLowerCase() as GuideTopic;
   switch (key) {
+    case 'explore':
+      return { topic: 'explore', explore: EXPLORE };
     case 'overview':
       return { topic: 'overview', overview: OVERVIEW };
     case 'workflow':
@@ -479,7 +502,8 @@ export function getAgentGuide(topic: string = 'all'): Record<string, unknown> {
     default:
       return {
         topic: 'all',
-        availableTopics: ['overview', 'workflow', 'geometry', 'intents', 'patch', 'examples'],
+        availableTopics: ['overview', 'explore', 'workflow', 'geometry', 'intents', 'patch', 'examples'],
+        explore: EXPLORE,
         overview: OVERVIEW,
         workflow: WORKFLOW,
         geometry: GEOMETRY,

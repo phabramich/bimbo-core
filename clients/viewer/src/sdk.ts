@@ -1,4 +1,5 @@
 import { t as tx } from './i18n';
+import { compactChanges } from './explore';
 import type { WorkPlane } from './snapping';
 import { Change, type AgentBridge } from './webmcp';
 import {
@@ -68,11 +69,13 @@ export interface BimboSdk {
   onSelectionChange: (cb: (entityId: string | null) => void) => () => void;
   getActiveStorey: () => ActiveStoreyInfo | null;
   review: (title: string, detail: string) => Promise<boolean>;
-  plan: (intent: unknown) => Promise<unknown>;
+  plan: (intent: unknown, options?: { compact?: boolean }) => Promise<unknown>;
   commit: (intent: unknown, requestId?: string) => Promise<unknown>;
   undo: (requestId?: string) => Promise<unknown>;
   redo: (requestId?: string) => Promise<unknown>;
   query: (filter?: Record<string, unknown>) => Promise<unknown>;
+  explore: (options?: Record<string, unknown>) => Promise<unknown>;
+  design: (options: Record<string, unknown>) => Promise<unknown>;
   inspect: (id: string) => Promise<InspectResult>;
   clashes: (clearance?: number) => Promise<ClashesResponse>;
   coordination: (phaseId?: string) => Promise<Coordination>;
@@ -257,11 +260,19 @@ export function createBimboSdk(ctx: BimboSdkContext): BimboSdkHandle {
         throw Error(tx('Project changed. Review the placement again.'));
       return true;
     },
-    plan: (intent) => {
+    plan: async (intent, options) => {
       const id = requireDocId(ctx);
-      return postJson(`/api/v1/docs/${encodeURIComponent(id)}/plan`, {
-        intent,
-      });
+      const plan = await postJson(`/api/v1/docs/${encodeURIComponent(id)}/plan`, { intent }) as {
+        patch: { baseRevision: number };
+        createdIds: string[]; updatedIds: string[]; deletedIds: string[];
+        diagnostics: unknown[]; spaceChanges?: unknown[];
+      };
+      if (!options?.compact) return plan;
+      return {
+        patch: { baseRevision: plan.patch.baseRevision },
+        spaceChangeCount: plan.spaceChanges?.length ?? 0,
+        ...compactChanges(plan),
+      };
     },
 
     commit: (intent, requestId) => write(0, async (id, base) => {
@@ -300,6 +311,9 @@ export function createBimboSdk(ctx: BimboSdkContext): BimboSdkHandle {
       const id = requireDocId(ctx);
       return postJson(`/api/v1/docs/${encodeURIComponent(id)}/query`, filter);
     },
+    explore: (options = {}) => sdk.agent!.execute('bimbo_explore', options),
+    design: options =>
+      postJson('/api/v1/docs/' + encodeURIComponent(requireDocId(ctx)) + '/design', options),
 
     inspect: (entityId) => inspectEntity(requireDocId(ctx), entityId),
     clashes: (clearance = 0) => getClashes(requireDocId(ctx), clearance),

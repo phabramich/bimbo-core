@@ -362,9 +362,10 @@ export async function getQuantities(
 export async function inspectEntity(
   docId: string,
   entityId: string,
+  related = true,
 ): Promise<InspectResult> {
   return fetchJson<InspectResult>(
-    `/api/v1/docs/${encodeURIComponent(docId)}/entities/${encodeURIComponent(entityId)}?parent=true&children=true&type=true&instances=true`,
+    `/api/v1/docs/${encodeURIComponent(docId)}/entities/${encodeURIComponent(entityId)}?parent=${related}&children=${related}&type=${related}&instances=${related}`,
   );
 }
 

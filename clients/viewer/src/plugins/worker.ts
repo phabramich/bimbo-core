@@ -7,6 +7,7 @@ interface Job {
   code?: string;
   context?: unknown;
   values?: unknown;
+  explore?: boolean;
 }
 
 // Everything in this string runs inside QuickJS. There are no browser bindings there.
@@ -19,12 +20,58 @@ const session = (() => {
   let result;
   const read = (method, arg) => new Promise(resolve => queue.push({method, arg, resolve}));
   return {
-    run(code, context, values) {
+    run(code, context, values, explore) {
+      const cache = new Map();
+      const remember = entity => {
+        if (entity) cache.set(entity.id, entity);
+        return entity;
+      };
       const bim = { ...context,
         query: filter => read('query', filter),
-        inspect: id => read('inspect', id),
+        inspect: async id => {
+          const row = await read('inspect', id);
+          remember(row.entity);
+          remember(row.parent);
+          remember(row.typeEntity);
+          return row;
+        },
         report: name => read('report', name),
+        summary: () => read('summary'),
+        schema: (type, entity = false) => read('schema', { type, entity }),
+        design: options => read('design', options),
+        page: (path, options = {}) => read('page', { ...options, path }),
+        async *pages(type, filter = {}, size = 100) {
+          if (typeof type !== 'string' || !type) throw Error('Expected one entity type');
+          let offset = 0;
+          for (;;) {
+            const page = await bim.query({ ...filter, types: [type], compact: false, offset, limit: size });
+            offset += page.items.length;
+            if (page.items.length) yield page.items;
+            if (offset >= page.total) return;
+            if (!page.items.length) throw Error('Incomplete page');
+          }
+        },
+        async get(id) {
+          return cache.get(id) ?? remember((await read('get', id)).entity);
+        },
+        async storeyOf(item) {
+          let e = typeof item === 'string' ? await bim.get(item) : item;
+          const visited = new Set();
+          while (e && e.type !== 'Storey') {
+            if (visited.has(e.id)) throw Error('Ownership cycle');
+            visited.add(e.id);
+            const next = e.parent;
+            if (!next) return null;
+            e = await bim.get(next);
+          }
+          return e ?? null;
+        },
       };
+      // Saved tools use bim.plan as the floor-plan visibility flag.
+      if (explore) {
+        bim.planOpen = context.plan;
+        bim.plan = (intent, { compact = true } = {}) => read('plan', { intent, compact });
+      }
       compile(code)(bim, values).then(value => {
         result = { done: true, value };
       }, e => { result = { error: String(e) }; });
@@ -76,6 +123,8 @@ async function start(job: Job) {
         literal(job.context) +
         ',' +
         literal(job.values) +
+        ',' +
+        JSON.stringify(job.explore === true) +
         ')',
     );
     for (;;) {

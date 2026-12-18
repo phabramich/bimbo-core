@@ -1,5 +1,7 @@
 import { getChecks, getNorms, listDocs, type DocumentSummary } from './api';
 import { getAgentGuide } from './agentGuide';
+import { browse, compactChanges, comparisons } from './explore';
+import { analyze } from './plugins/runtime';
 import type { createPlugins } from './plugins';
 import type { BimboSdkHandle } from './sdk';
 import { t } from './i18n';
@@ -178,7 +180,8 @@ export function connectAgent(
       paint();
       notify(text);
     }
-    return { docId: input.docId, revision, requestId: input.requestId, ...result };
+    const reply = kind === Change.Intent && input.compact === true ? compactChanges(result) : result;
+    return { docId: input.docId, revision, requestId: input.requestId, ...reply };
   }
   undo.onclick = () => {
     void change(
@@ -219,10 +222,10 @@ export function connectAgent(
   }
   add(
     'guide',
-    'Read built-in BIMbo format documentation, coordinate conventions (Z-up meters), entity hierarchy, geometry shapes (Region2/Curve2/MassForm/VerticalSpan), incremental multi-step workflow, and runnable JSON examples. Call this first when working without access to the source repo.',
+    'Read BIMbo documentation (Z-up meters). Choose one topic for targeted help. For individual fields or examples use bimbo_explore with /guide/{topic}/{key}.',
     {
       topic: {
-        enum: ['all', 'overview', 'workflow', 'geometry', 'intents', 'patch', 'examples'],
+        enum: ['all', 'overview', 'explore', 'workflow', 'geometry', 'intents', 'patch', 'examples'],
       },
     },
     [],
@@ -245,9 +248,49 @@ export function connectAgent(
       selection: b.getSelection(),
       storey: b.getActiveStorey(),
       tool: b.getActiveTool(),
-      guideHint: 'Call bimbo_guide() for BIMbo format reference, geometry shapes, and incremental examples.',
+      guideHint: 'Use bimbo_explore() for a compact inventory or pass code to analyze in one call. bimbo_guide({topic:"explore"}) shows examples.',
       ...view(),
     }),
+  );
+  add(
+    'explore',
+    'Read-only search. Jump to /tree, /types/Wall, /entities/{id}/field, /schema, /reports or /guide. grep finds keys and values (literal, case insensitive), where ANDs typed comparisons. fields selects columns including storey.elevation. limit caps hits, limit:1 samples field paths, count:true returns counts only. Pass result.next verbatim. For joins or aggregates pass code, an async JS body returning JSON via bim.pages, bim.get, bim.storeyOf, bim.query, bim.plan. See bimbo_guide({topic:"explore"}).',
+    {
+      ...base, path: str, filter: obj, grep: str,
+      count: { type: 'boolean' },
+      fields: { type: 'array', items: str, maxItems: 12 },
+      where: {
+        type: 'array', maxItems: 12, items: {
+          type: 'object', required: ['field', 'op'], additionalProperties: false,
+          properties: { field: str, op: { enum: comparisons }, value: {} },
+        },
+      },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      offset: { type: 'integer', minimum: 0 },
+      code: { type: 'string', minLength: 1, maxLength: 16000 },
+    },
+    [],
+    async input => {
+      const docId = input.docId === undefined ? b.docId() : input.docId;
+      const baseRevision = input.baseRevision === undefined ? b.revision() : input.baseRevision;
+      const check = () => guard({ docId, baseRevision });
+      if (!b.docId()) throw Error('Open a document or use bimbo_create_doc first.');
+      const code = input.code;
+      if (code === undefined) {
+        const page = await browse(b, input, check);
+        check();
+        return { docId, revision: baseRevision, selection: b.getSelection(), writable: writable(), ...page };
+      }
+      if (Object.keys(input).some(k => !['docId', 'baseRevision', 'code'].includes(k)))
+        throw Error('Use either a path query or code. Inside code use bim.page(path, options).');
+      if (typeof code !== 'string' || !code.trim() || code.length > 16000)
+        throw Error('Expected 1–16000 characters of JavaScript.');
+      const { context, reads, value } = await analyze(b, code, check);
+      if (value === undefined) throw Error('Return a JSON value from your script.');
+      if (new TextEncoder().encode(JSON.stringify(value)).length > 16000)
+        throw Error('Result exceeds 16000 bytes. Aggregate, select fields or return a sample.');
+      return { docId, revision: baseRevision, selection: context.selection, writable: writable(), reads, result: value };
+    },
   );
   add(
     'list_docs',
@@ -325,7 +368,7 @@ export function connectAgent(
   );
   add(
     'schema',
-    'List all supported intent types and shared definitions, or inspect one exact schema by type or definition name. Set entity=true to inspect raw canonical Entity schemas for bimbo_patch. Pair with bimbo_guide for conventions and examples.',
+    'Inspect a schema by type (intent: createStorey, entity: Storey with entity=true) or definition name. Omit type to list names.',
     { type: str, definition: str, entity: { type: 'boolean' } },
     [],
     describe,
@@ -369,12 +412,12 @@ export function connectAgent(
   );
   add(
     'plan',
-    'Dry-run validate and compile a proposed intent or small batch without writing. Use before complex commits to verify geometry and diagnostics.',
-    { ...base, intent: obj },
+    'Dry-run an intent without writing. Use compact:true for counts and first 20 IDs per change kind. Omit for the full patch and all diagnostics.',
+    { ...base, intent: obj, compact: { type: 'boolean' } },
     [...expect, 'intent'],
     async (input) => {
       guard(input);
-      const result = (await b.plan(input.intent)) as { patch: { baseRevision: number } };
+      const result = (await b.plan(input.intent, { compact: input.compact === true })) as { patch: { baseRevision: number } };
       guard(input);
       if (result.patch.baseRevision !== input.baseRevision) throw Error('Stale plan');
       return result;
@@ -383,7 +426,7 @@ export function connectAgent(
   add(
     'commit',
     'Commit one BIM intent or a small batch {type:"batch",items:[{as?:"$ref",intent:{...}}]} as a new revision. IMPORTANT: You do NOT have to build or change the whole model in one transaction — prefer sequential small commits (e.g. catalog -> structure/storeys -> one floor/system at a time), passing the returned revision as the next baseRevision with a fresh unique requestId. Use bimbo_guide and bimbo_schema for exact fields.',
-    { ...edit, intent: obj },
+    { ...edit, intent: obj, compact: { type: 'boolean', description: 'Return counts and the first 20 IDs per change kind. Omit to receive all IDs, aliases and diagnostics.' } },
     [...write, 'intent'],
     (input) => change(Change.Intent, input),
     false,

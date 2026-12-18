@@ -1,5 +1,6 @@
 import {connectAgent} from './webmcp';
 import { getStandaloneHost } from './standaloneHost';
+import { downloadEditable, editableDownloadAvailable } from './downloadEditable';
 import { VisibilityManager } from './visibility';
 import { createPlugins } from './plugins';
 import {sections} from './sections';
@@ -2001,6 +2002,24 @@ export function bootstrap(): void {
     ui.saveCopy.onclick = () => void triggerSaveHtml(true);
     syncSaveButton(standaloneHost.isDirty());
     syncWindowTitle();
+  } else if (editableDownloadAvailable) {
+    ui.saveCopy.hidden = false;
+    ui.saveCopy.querySelector('span')!.textContent = tx('Save copy…') + ' (.bimbo.html)';
+    ui.saveCopy.onclick = async () => {
+      if (ui.saveCopy.disabled) return;
+      if (!state.docId || !synchronized()) {
+        showToast(tx('Model updated. Reopen this view on the current revision.'));
+        return;
+      }
+      ui.saveCopy.disabled = true;
+      try {
+        await downloadEditable(state.docId, state.revision);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error));
+      } finally {
+        ui.saveCopy.disabled = false;
+      }
+    };
   }
 
   const wsClient = new BimboWsClient({

@@ -1,4 +1,6 @@
 import type { BimboSdk } from '../sdk';
+import { getSummary, inspectEntity } from '../api';
+import { browse } from '../explore';
 import { createPluginWorker } from './createWorker';
 import { output, record, valuesFor, type Plugin, type Values } from './definition';
 
@@ -12,6 +14,23 @@ export interface Plan {
 
 async function read(b: BimboSdk, method: unknown, arg: unknown) {
   switch (method) {
+    case 'get':
+      if (typeof arg !== 'string' || !/^[\w:-]{1,128}$/.test(arg)) throw Error('Expected an entity ID');
+      return inspectEntity(b.docId()!, arg, false);
+    case 'summary':
+      return getSummary(b.docId()!);
+    case 'design':
+      if (!record(arg)) throw Error('Expected design options');
+      return b.design({ ...arg, revision: b.revision() });
+    case 'schema':
+      if (!record(arg)) throw Error('Expected schema options');
+      return b.agent!.execute('bimbo_schema', arg);
+    case 'plan': {
+      if (!record(arg) || !record(arg.intent)) throw Error('Expected intent');
+      const plan = (await b.plan(arg.intent, { compact: arg.compact === true })) as Plan;
+      if (plan.patch.baseRevision !== b.revision()) throw Error('Stale preview');
+      return plan;
+    }
     case 'inspect':
       if (typeof arg !== 'string' || !arg || arg.length > 256) throw Error('Expected an entity ID');
       return b.inspect(arg);
@@ -23,7 +42,7 @@ async function read(b: BimboSdk, method: unknown, arg: unknown) {
       return b.query({ compact: true, ...arg, limit });
     }
     case 'report': {
-      if (!['checks', 'clashes', 'quantities', 'coordination'].includes(String(arg)))
+      if (!['checks', 'clashes', 'quantities', 'coordination', 'norms'].includes(String(arg)))
         throw Error('Invalid report');
       const result = await b.agent!.execute('bimbo_report', { report: arg });
       if (record(result) && result.isError) throw Error(String(result.error));
@@ -70,6 +89,35 @@ export async function checkSyntax(plugin: Plugin) {
   await exchange({ check: plugin.actions.map((a) => a.code) });
 }
 
+// Ad hoc analysis and saved tools use the same read-only VM. Nothing is installed
+// and no code from the guest runs in the page or receives a write capability.
+export async function analyze(b: BimboSdk, code: string, guard: () => void, pluginValues?: Values) {
+  guard();
+  const context = (await b.agent!.execute('bimbo_context')) as Values;
+  guard();
+  let reads = 0;
+  const job = { code, context, values: pluginValues ?? {}, explore: pluginValues === undefined };
+  const value = await exchange(job, async (method, arg) => {
+    guard();
+    if (method === 'page') {
+      if (!record(arg)) throw Error('Expected a path and page options');
+      const page = await browse(b, arg, guard, 32 - reads);
+      reads += page.reads;
+      return page.result;
+    }
+    reads++;
+    if (reads > 32) throw Error('Too many reads. Narrow your search.');
+    const result = await read(b, method, arg);
+    guard();
+    if (record(result) && result.isError) throw Error(String(result.error));
+    if (record(result) && 'revision' in result && result.revision !== context.revision)
+      throw Error('Stale read');
+    return result;
+  });
+  guard();
+  return { context, reads, value };
+}
+
 export async function runPlugin(
   b: BimboSdk,
   plugin: Plugin,
@@ -80,18 +128,7 @@ export async function runPlugin(
   const cmd = plugin.actions.find((a) => a.id === action);
   if (!cmd) throw Error('Unknown action');
   const values = valuesFor(plugin, input);
-  guard();
-  const context = (await b.agent!.execute('bimbo_context')) as Values;
-  guard();
-  const value = await exchange({ code: cmd.code, context, values }, async (method, arg) => {
-    guard();
-    const result = await read(b, method, arg);
-    guard();
-    if (record(result) && 'revision' in result && result.revision !== context.revision)
-      throw Error('Stale read');
-    return result;
-  });
-  guard();
+  const { context, value } = await analyze(b, cmd.code, guard, values);
   const result = output(value);
   let plan: Plan | undefined;
   if (result.intent) {

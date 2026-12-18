@@ -59,6 +59,8 @@ Toggle **Exploded view** to separate storeys on the same canvas. Adjust the extr
 
 Open **WebMCP** to review recent edits or grant write access to the current project in this tab. The architect can stay in view mode. Edits save immediately. Changing projects or reloading revokes access. A compatible agent can use the native browser tools, or an automation client in the same page can use `window.bimbo.agent`. See [tool contracts, examples, limitations and verification](docs/journal/2026-12-13-review.md).
 
+For a small read, try `await window.bimbo.explore({path: "/types/Opening", limit: 1})` in the open project. This is the same read-only tool as `bimbo_explore`. It can search by name, field or value, page through results, and run JavaScript analysis inside QuickJS. See the [query examples and agent measurements](docs/journal/2026-12-18-agent-explore.md).
+
 ### Build personal tools
 
 Click the puzzle icon for **My tools**. Try **Room areas**, **Wall height** or **Two-point mass**. Adapt an example, import a JSON tool or grant **Allow tool creation** in WebMCP and ask a compatible agent to build a side menu. Each tool can use tabs, form fields, model picks, JavaScript analysis and intent previews. Use **Save tool** to reuse it in this browser profile on the same origin. Export the definition for another browser.
@@ -70,6 +72,8 @@ The agent's model write permission is independent. A plugin action can propose a
 Choose **Showcase → Download HTML** for a [standalone presentation](docs/journal/2026-12-13-islands.md) of all storeys in the current phase. The file opens offline. Use the arrow keys to browse storeys and switch between cutaway, facade, floor plan and separated levels. Drag to pan, scroll to zoom, press **0** to reset and use the browser's print command for the current sheet. Anyone with the file can see the drawings, project and room names and calculated areas.
 
 ### Self-contained editable HTML (`.bimbo.html`)
+
+For **BIMbo → Save copy… (.bimbo.html)** in the server viewer, run `./scripts/build-standalone-viewer.sh` before `pnpm --dir clients/viewer build`. Rebuild both together when you update Studio. The browser downloads the active document and its assets as an independent, editable snapshot. Saving the copy leaves the server document unchanged.
 
 For single-file portable projects outside a running server, `bimbo` can package one or more documents together with the full 3D viewer and WebAssembly engine (`crates/bimbo-wasm`) into a single `.bimbo.html` file:
 
