@@ -1,20 +1,44 @@
-# bimbo-core
+# BIMbo Core
 
-Minimalist, **agent-first** standalone BIM format and engine (`format: "bimbo"`), written in Rust.
+[Download an editable building](https://github.com/phabramich/bimbo-core/releases/download/swiss-dwellings-18565/swiss-dwellings-18565.bimbo.html) · [Run locally](examples/coordination.md) · [Model specification](docs/SPEC.md) · [BIMbo Factory](https://github.com/phabramich/bimbo-factory)
 
-`bimbo` aims to model a complete building (architecture, structure, MEP systems, and families/external 3D assets) while keeping the document flat, canonical, small in tokens, and strictly validated under transactional CAS semantics.
+BIMbo Core is a Rust engine and browser editor for building information models. An architect can move a wall in the editor while an AI agent works out a new duct route in the same model. Both work with the same walls, rooms and systems, and every saved change has a revision.
 
-## Local sample data
+[![Northlight Studio in BIMbo, with the roof omitted to show the ductwork and structural frame](docs/journal/coordination/studio.jpg)](examples/coordination.md)
 
-This repository ships the engine and viewer without building models. Click the **BIMbo** logo in the top left and choose **New project**. Click the project name beside it to switch documents. The Northlight walkthrough and viewer checks require a local `examples/coordination.intent.json`. The complete CLI integration suite also reads `two-storey-house.intent.json`, `multi-section-building.intent.json` and `legacy-v01.bimbo.json` from `examples/`.
+## Why we're building it
 
-To check a source-only checkout, run `cargo test --workspace --exclude bimbo-cli` and `cargo test -p bimbo-cli --bin bimbo`. Run `cargo test --workspace` with the local fixtures present.
+“Could we raise the ceiling here?” is a quick question. Answering it might take an engineer half a day. Someone has to try another route for the supply duct, check it against the beams and work out how much headroom that actually buys.
 
-## Walk through Northlight Studio
+In software, AI agents have made it cheap enough to implement an idea just to find out whether it's worth keeping. We expect a similar shift in architecture and engineering. When a team can afford to model several answers to the same question, more of the design work goes into deciding **which alternatives to try, what to hold fixed and how to judge the result**.
 
-[Run the example](examples/coordination.md) to review a five-room workplace and eight connected service networks. Select rooms by use or zone, cut through the building, follow a system from its equipment to its endpoints and pick the same objects on a floor plan. Choose **Edit model**, then press **R** to draw a new route. Undo restores the previous model as another revision.
+That changes what we want from a BIM tool. An agent needs to read a beam's position, propose a change and check it against the building. An engineer needs to see exactly where the duct went and be able to undo the change. If the beam moved in the meantime, both need to know.
 
-[![Northlight Studio in the live viewer](docs/journal/coordination/home.jpg)](examples/coordination.md)
+Core gives every element a stable ID. A proposed edit names the revision it was based on. The engine validates the whole change and rejects stale writes. Plans, 3D views and quantity reports all come from the same model. [BIMbo Factory](https://github.com/phabramich/bimbo-factory) adds branches and design reviews so a team can keep several options open.
+
+## Try it locally
+
+Install stable Rust, Node.js and pnpm. From the repository root, load the included [Northlight Studio model](examples/coordination.intent.json) into a temporary SQLite database.
+
+```sh
+cargo build -p bimbo-cli
+pnpm --dir clients/viewer install --frozen-lockfile
+pnpm --dir clients/viewer build
+db="$(mktemp -d)/studio.db"
+target/debug/bimbo --db "$db" init --name "Northlight Studio" --id studio
+target/debug/bimbo --db "$db" commit studio --base-rev 0 --file examples/coordination.intent.json
+target/debug/bimbo --db "$db" serve --viewer-dir clients/viewer/dist --port 7331
+```
+
+Open [Northlight Studio](http://127.0.0.1:7331/?doc=studio). Follow the supply air duct from the equipment to its outlets, then open the floor plan and select the same elements. The [walkthrough](examples/coordination.md) covers all five rooms and eight networks, including how to draw and undo a route.
+
+To start from scratch, choose **BIMbo → New project**. The editor and the local checks work without an AI service.
+
+For a larger example, open [Swiss Dwellings · Building 18565](examples/swiss-dwellings/). This 22-level model was adapted from [Archilyse’s Swiss Dwellings v3.0.0](https://doi.org/10.5281/zenodo.7788422) by Matthias Standfest and co-authors under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The example includes [conversion notes and full credits](examples/swiss-dwellings/README.md#attribution).
+
+## Working in the editor
+
+Choose **BIMbo → Language** for English, German, Spanish, French, Russian or Simplified Chinese. Studio remembers the selection in this browser. Use `?lang=fr` to share a view in a particular language. Model names and IDs stay as authored.
 
 The [light workspace](docs/journal/2026-12-12-modeling-workspace.md) opens to the building. Pick an object for its dimensions, open **Browse** for rooms and systems, or press **⌘K** / **Ctrl+K** to find an object or tool. In **Edit model**, use **Create** for drawing tools and extensions registered with `window.bimbo.registerTool`. They are also available in search.
 
@@ -55,7 +79,7 @@ Choose **Visualize** for a [read-only architectural view](docs/journal/2026-12-1
 
 [![Street view at sunset with example surroundings in Moscow. Map data © OpenStreetMap contributors](docs/journal/presentation/sunset.jpg)](docs/journal/2026-12-13-presentation.md)
 
-**Scene** offers wall finishes, building services, landscaping and [OpenStreetMap](https://www.openstreetmap.org/copyright) surroundings. Without site coordinates the viewer starts with an offline Moscow example. **Load OSM** sends a bounding box to VK Maps Overpass only when clicked. **Open JSON…** loads a local extract. These choices last for the current presentation.
+**Scene** offers wall finishes, building services, landscaping and [OpenStreetMap](https://www.openstreetmap.org/copyright) surroundings. Without site coordinates the viewer starts with an offline example. **Load OSM** sends a bounding box to VK Maps Overpass only when clicked. **Open JSON…** loads a local extract. These choices last for the current presentation.
 
 An offline presentation can include one OSM extract in its own copy of the built `index.html`. Use a `script` element with `type="application/json"` and `data-bimbo-osm` set to the Site ID. Serialize the extract as JSON and escape every `<` as `\u003c`. The viewer opens it as a local file for a matching georeferenced Site and turns off the sample garden. Anyone with access to that HTML can read the entire extract. Keep site-specific bundles outside this repository.
 
@@ -109,8 +133,8 @@ crates/
 └── bimbo-cli/           # Single standalone binary: `bimbo`
 docs/
 ├── VISION.md                        # BIM-as-OS concept: rock-solid core + vibe-coded tools
-├── SPEC.md                          # Canonical full BIM specification (38 entities, v0.1 -> v1.0)
-├── ROADMAP.md                       # Vertical epochs 0 -> 10
+├── SPEC.md                          # Model contract, 38 entity types
+├── ROADMAP.md                       # Development roadmap
 ├── journal/                         # Lightweight lab journal (decisions, progress, checks)
 └── epochs/
     ├── 00-foundation.md             # Epoch 0 (v0.1.0, 11 entities) — done
@@ -137,3 +161,5 @@ docs/
 2. Worker agents implement tasks according to `AGENTS.md`, `docs/SPEC.md`, and the epoch plan.
 3. Architect validates the completed tasks against the plan's checklist (`cargo clippy`, `cargo test`, contract invariants, and edge cases).
 4. Repeat for the next epoch.
+
+Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` from the repository root. The CLI test fixtures are included in [examples](examples/).
