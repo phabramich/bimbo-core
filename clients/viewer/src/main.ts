@@ -7,6 +7,7 @@ import {englishOnly,language,t as tx} from './i18n';
 if (!englishOnly) void import('./style-ru.css');
 import './style.css';
 import { savedViews } from './views';
+import { createNavGizmo } from './gizmo';
 import { properties } from './properties';
 import { button, draft } from './forms';
 import { projectSetup, addRoom } from './project';
@@ -305,25 +306,10 @@ export function bootstrap(): void {
     schedules.view.value=mode;
     schedules.view.dispatchEvent(new Event('change'));
   };
-  ui.compass.onclick = () => viewport.setViewPreset('iso');
+  const navGizmo = createNavGizmo(ui.compass, viewport);
   ui.closer.onclick = () => viewport.zoomBy(1.25);
   ui.farther.onclick = () => viewport.zoomBy(0.8);
-  let compassKey = '';
-  const updateCompass = () => {
-    const axes = Object.values(viewport.viewAxes());
-    const key = axes.join();
-    if (key === compassKey) return;
-    compassKey = key;
-    for (const [i, [x, y]] of axes.entries()) {
-      const { line, label } = ui.axes[i]!;
-      const angle = Math.atan2(y, x);
-      const length = Math.hypot(x, y) * 28;
-      line.hidden = length < 7;
-      line.style.width = length + 'px';
-      line.style.transform = 'rotate(' + angle + 'rad)';
-      label.style.transform = 'rotate(' + -angle + 'rad)';
-    }
-  };
+  const updateCompass = () => navGizmo.update();
   viewport.onCameraChange = updateCompass;
   updateCompass();
 

@@ -917,6 +917,8 @@ const ru: Record<string, string> = {
   'Measure distance': 'Измерить расстояние',
   'Section Z · ': 'Сечение Z · ',
   'Sections cleared': 'Сечения сняты',
+  Bottom: 'Снизу',
+  'Navigation gizmo': 'Навигация по осям',
 };
 export function t(label: string): string {
   if (englishOnly) return label;

@@ -450,16 +450,7 @@ export function buildShell(root: HTMLElement) {
   });
   showSettings(false);
 
-  const compass = action(tx('Isometric view'), 'model', '', 'compass');
-  compass.title = tx('Return to isometric view');
-  compass.replaceChildren();
-  const axes = ['x', 'y', 'z'].map((axis) => {
-    const line = el('span', 'axis ' + axis);
-    const label = el('b', '', axis.toUpperCase());
-    line.append(label);
-    compass.append(line);
-    return { line, label };
-  });
+  const compass = el('div', 'compass');
   const empty = el('div', 'empty-scene');
   empty.hidden = true;
   const refreshDocsBtn = action(tx('Refresh documents and model'), 'refresh', tx('Refresh'));
@@ -655,7 +646,6 @@ export function buildShell(root: HTMLElement) {
     empty,
     closer,
     farther,
-    axes,
     compass,
     viewBar,
     sectionButton,

@@ -46,7 +46,8 @@ const edgeColor = '#2c3745';
 const edgeOpacity = 0.34;
 
 export type CameraMode = 'perspective' | 'orthographic';
-export type ViewPreset = 'iso' | 'top' | 'front' | 'rear' | 'left' | 'right';
+export type ViewPreset = 'iso' | 'top' | 'bottom' | 'front' | 'rear' | 'left' | 'right';
+export type ViewAxis = 'x' | '-x' | 'y' | '-y' | 'z' | '-z';
 export interface CameraPose {
   position: Point3;
   target: Point3;
@@ -199,6 +200,18 @@ export class BimViewport {
   private readonly floorTags = new Map<string, { button: HTMLButtonElement; point: THREE.Vector3 }>();
   private floorCamera = '';
   private readonly clock = new THREE.Clock();
+  private readonly clipTmp = new THREE.Vector3();
+  private readonly clipSizeTmp = new THREE.Vector3();
+  private cameraAnim: {
+    startMs: number;
+    durationMs: number;
+    fromDir: THREE.Vector3;
+    toDir: THREE.Vector3;
+    spinAxis: THREE.Vector3;
+    angle: number;
+    distance: number;
+    target: THREE.Vector3;
+  } | null = null;
 
   constructor(container: HTMLElement, callbacks: ViewportCallbacks) {
     this.container = container;
@@ -321,6 +334,9 @@ export class BimViewport {
     ctrl.maxDistance = 2000;
     ctrl.minDistance = 0.2;
     ctrl.target.set(0, 0, 0);
+    ctrl.addEventListener('start', () => {
+      this.cameraAnim = null;
+    });
     ctrl.addEventListener('change', () => {
       this.fittedPreset = null;
       camera.updateMatrixWorld();
@@ -449,15 +465,58 @@ export class BimViewport {
       }
     }
 
+    let animActive = false;
+    if (this.cameraAnim) {
+      const a = this.cameraAnim;
+      const t = Math.min(1, (performance.now() - a.startMs) / a.durationMs);
+      const eased = 1 - (1 - t) * (1 - t) * (1 - t);
+      const dir = a.fromDir.clone().applyAxisAngle(a.spinAxis, a.angle * eased).normalize();
+      this.controls.enableDamping = false;
+      this.controls.target.copy(a.target);
+      this.activeCamera.position.copy(a.target).addScaledVector(dir, a.distance);
+      this.controls.update();
+      this.controls.enableDamping = true;
+      this.onCameraChange?.();
+      if (t >= 1) {
+        this.cameraAnim = null;
+      } else {
+        animActive = true;
+      }
+    }
+
     const controlsMoving = this.controls.update();
+    this.updatePerspectiveClipPlanes();
     this.renderer.render(this.scene, this.activeCamera);
     this.projectRooms();
     this.projectFloors();
 
-    if (hasPulsingClashes || controlsMoving) {
+    if (hasPulsingClashes || controlsMoving || animActive) {
       this.requestRender();
     }
   };
+
+  private updatePerspectiveClipPlanes(): void {
+    if (this.cameraMode !== 'perspective') return;
+    const cam = this.perspCamera;
+    const dist = cam.position.distanceTo(this.controls.target);
+    let nextNear = Math.max(0.05, Math.min(dist * 0.004, 1.0));
+    let nextFar = Math.max(5000, dist * 6);
+    if (this.worldBounds && !this.worldBounds.isEmpty()) {
+      const closest = this.worldBounds.clampPoint(cam.position, this.clipTmp);
+      const distToBox = cam.position.distanceTo(closest);
+      const diag = this.worldBounds.getSize(this.clipSizeTmp).length();
+      nextNear = distToBox > 0.5 ? Math.max(0.05, Math.min(distToBox * 0.2, 4.0)) : 0.05;
+      nextFar = Math.max(500, distToBox + diag * 3 + 200, dist * 4);
+    }
+    if (
+      Math.abs(cam.near - nextNear) / Math.max(cam.near, 1e-4) > 0.05 ||
+      Math.abs(cam.far - nextFar) / Math.max(cam.far, 1) > 0.1
+    ) {
+      cam.near = nextNear;
+      cam.far = nextFar;
+      cam.updateProjectionMatrix();
+    }
+  }
 
   setCameraMode(mode: CameraMode): void {
     if (this.cameraMode === mode) return;
@@ -539,14 +598,103 @@ export class BimViewport {
 
   onCameraChange?: () => void;
 
-  viewAxes(): { x: [number, number]; y: [number, number]; z: [number, number] } {
-    // Camera right and down expressed in world coordinates.
+  viewAxes(): { x: [number, number, number]; y: [number, number, number]; z: [number, number, number] } {
+    // World axes projected into camera space: [right, down, towardViewer].
     const m = this.activeCamera.matrixWorld.elements;
-    return { x: [m[0], -m[4]], y: [m[1], -m[5]], z: [m[2], -m[6]] };
+    return {
+      x: [m[0]!, -m[4]!, m[8]!],
+      y: [m[1]!, -m[5]!, m[9]!],
+      z: [m[2]!, -m[6]!, m[10]!],
+    };
+  }
+
+  alignViewAxis(axis: ViewAxis): void {
+    const dirFor = (a: ViewAxis): THREE.Vector3 => {
+      switch (a) {
+        case 'x':
+          return new THREE.Vector3(1, 0, 0);
+        case '-x':
+          return new THREE.Vector3(-1, 0, 0);
+        case 'y':
+          return new THREE.Vector3(0, 1, 0);
+        case '-y':
+          return new THREE.Vector3(0, -1, 0);
+        case 'z':
+          return new THREE.Vector3(0, -0.0001, 1).normalize();
+        case '-z':
+          return new THREE.Vector3(0, -0.0001, -1).normalize();
+      }
+    };
+    const flipOf: Record<ViewAxis, ViewAxis> = {
+      x: '-x',
+      '-x': 'x',
+      y: '-y',
+      '-y': 'y',
+      z: '-z',
+      '-z': 'z',
+    };
+
+    this.fittedPreset = null;
+    const target = this.controls.target.clone();
+    const offset = this.activeCamera.position.clone().sub(target);
+    const distance = Math.max(offset.length(), this.controls.minDistance);
+    const fromDir = offset.lengthSq() > 1e-8 ? offset.normalize() : new THREE.Vector3(0.57, -0.82, 0.85).normalize();
+
+    let toDir = dirFor(axis);
+    if (fromDir.dot(toDir) > 0.992) {
+      toDir = dirFor(flipOf[axis]);
+    }
+
+    const dot = THREE.MathUtils.clamp(fromDir.dot(toDir), -1, 1);
+    const angle = Math.acos(dot);
+    if (angle < 1e-3) return;
+
+    const spinAxis = new THREE.Vector3().crossVectors(fromDir, toDir);
+    if (spinAxis.lengthSq() < 1e-6) {
+      // 180-degree flip: pick a stable orthogonal axis so the camera orbits cleanly.
+      const fallback = Math.abs(fromDir.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+      spinAxis.crossVectors(fromDir, fallback);
+    }
+    spinAxis.normalize();
+
+    this.cameraAnim = {
+      startMs: performance.now(),
+      durationMs: 210,
+      fromDir,
+      toDir,
+      spinAxis,
+      angle,
+      distance,
+      target,
+    };
+    this.requestRender();
+  }
+
+  orbitBy(deltaX: number, deltaY: number): void {
+    this.cameraAnim = null;
+    this.fittedPreset = null;
+    const target = this.controls.target;
+    const offset = this.activeCamera.position.clone().sub(target);
+    const radius = Math.max(offset.length(), this.controls.minDistance);
+    const azimuth = Math.atan2(offset.y, offset.x) - deltaX * 0.012;
+    const polar = THREE.MathUtils.clamp(
+      Math.acos(THREE.MathUtils.clamp(offset.z / radius, -1, 1)) - deltaY * 0.012,
+      0.01,
+      Math.PI - 0.01,
+    );
+    const sinP = Math.sin(polar);
+    offset.set(radius * sinP * Math.cos(azimuth), radius * sinP * Math.sin(azimuth), radius * Math.cos(polar));
+    this.controls.enableDamping = false;
+    this.activeCamera.position.copy(target).add(offset);
+    this.controls.update();
+    this.controls.enableDamping = true;
+    this.onCameraChange?.();
+    this.requestRender();
   }
 
   zoomBy(factor: number): void {
     if (!Number.isFinite(factor) || factor <= 0) return;
+    this.cameraAnim = null;
     this.fittedPreset = null;
     const camera = this.activeCamera;
     if (camera instanceof THREE.OrthographicCamera) {
@@ -1081,6 +1229,7 @@ export class BimViewport {
   }
 
   setViewPreset(preset: ViewPreset): void {
+    this.cameraAnim = null;
     // Fit the visible geometry. Long datum lines or hidden disciplines
     // must not shrink a building to a small patch in the middle.
     const box = new THREE.Box3();
@@ -1099,19 +1248,21 @@ export class BimViewport {
     const back =
       preset === 'top'
         ? new THREE.Vector3(0, -0.0001, 1)
-        : preset === 'front'
-          ? new THREE.Vector3(0, -1, 0)
-          : preset === 'rear'
-            ? new THREE.Vector3(0, 1, 0)
-            : preset === 'left'
-              ? new THREE.Vector3(-1, 0, 0)
-              : preset === 'right'
-                ? new THREE.Vector3(1, 0, 0)
-                : this.layout
-                  ? this.layout.alongY
-                    ? new THREE.Vector3(0.83, -0.56, 0.32)
-                    : new THREE.Vector3(0.56, -0.83, 0.32)
-                  : new THREE.Vector3(0.57, -0.82, 0.85);
+        : preset === 'bottom'
+          ? new THREE.Vector3(0, -0.0001, -1)
+          : preset === 'front'
+            ? new THREE.Vector3(0, -1, 0)
+            : preset === 'rear'
+              ? new THREE.Vector3(0, 1, 0)
+              : preset === 'left'
+                ? new THREE.Vector3(-1, 0, 0)
+                : preset === 'right'
+                  ? new THREE.Vector3(1, 0, 0)
+                  : this.layout
+                    ? this.layout.alongY
+                      ? new THREE.Vector3(0.83, -0.56, 0.32)
+                      : new THREE.Vector3(0.56, -0.83, 0.32)
+                    : new THREE.Vector3(0.57, -0.82, 0.85);
     back.normalize();
     const right = new THREE.Vector3(-back.y, back.x, 0).normalize();
     const up = back.clone().cross(right);
@@ -1164,6 +1315,7 @@ export class BimViewport {
   }
 
   focusPoint(pt: Point3, distance = 4.5, entityId?: string): void {
+    this.cameraAnim = null;
     this.fittedPreset = null;
     const target = new THREE.Vector3(pt[0], pt[1], pt[2] + (entityId ? this.lift(entityId) : 0));
     const dir = this.activeCamera.position.clone().sub(this.controls.target);
@@ -1194,6 +1346,7 @@ export class BimViewport {
   }
 
   focusEntities(ids: string[]): void {
+    this.cameraAnim = null;
     const box = new THREE.Box3();
     for (const id of ids) {
       const bounds = this.computeEntityBox(id);

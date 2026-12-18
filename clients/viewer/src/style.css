@@ -500,42 +500,76 @@ input[type=checkbox] { width: 15px; height: 15px; }
   position: absolute;
   top: var(--below);
   right: var(--gap);
-  width: 72px;
-  height: 72px;
-  border-radius: 50%;
-  background: #ffffff65;
-  border: 1px solid #26395715;
+  width: 92px;
+  height: 92px;
+  z-index: 3;
+  user-select: none;
+  touch-action: none;
+  cursor: grab;
+  pointer-events: auto;
 }
-.compass::after {
-  content: '';
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: white;
-  box-shadow: 0 0 0 1.5px #7c8da1;
-  z-index: 1;
+.compass.is-dragging {
+  cursor: grabbing;
 }
-.compass .axis {
-  position: absolute;
-  left: 50%;
-  top: calc(50% - 1px);
-  transform-origin: left center;
-  height: 2px;
-  background-color: currentColor;
+.gizmo-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.2));
 }
-.axis.x { color: #d75650; }
-.axis.y { color: #269469; }
-.axis.z { color: #3478d6; }
-.axis b {
-  position: absolute;
-  right: -9px;
-  top: -8px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: currentColor;
-  font: 650 10px/18px -apple-system, sans-serif;
-  -webkit-text-fill-color: white;
+.gizmo-origin {
+  fill: rgba(255, 255, 255, 0.86);
+  stroke: #64748b;
+  stroke-width: 1.5;
+  cursor: pointer;
+}
+.gizmo-line {
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.gizmo-handle {
+  cursor: pointer;
+  outline: none;
+}
+.gizmo-handle .gizmo-dot {
+  transition: r 120ms ease, fill 120ms ease, stroke-width 120ms ease;
+}
+.gizmo-handle.is-pos .gizmo-dot {
+  fill: var(--axis-color);
+  stroke: rgba(255, 255, 255, 0.72);
+  stroke-width: 1.1;
+}
+.gizmo-handle.is-neg .gizmo-dot {
+  fill: rgba(255, 255, 255, 0.76);
+  stroke: var(--axis-color);
+  stroke-width: 1.8;
+}
+.gizmo-handle .gizmo-label {
+  font: 700 10.5px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  fill: #ffffff;
+  pointer-events: none;
+}
+.gizmo-handle.is-neg .gizmo-label {
+  font-size: 9px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.gizmo-handle:hover .gizmo-dot,
+.gizmo-handle:focus-visible .gizmo-dot {
+  r: 12;
+  fill: var(--axis-color);
+  stroke: #ffffff;
+  stroke-width: 1.8;
+}
+.gizmo-handle.is-neg:hover .gizmo-label,
+.gizmo-handle.is-neg:focus-visible .gizmo-label {
+  opacity: 1;
+}
+.gizmo-handle:hover,
+.gizmo-handle:focus-visible {
+  opacity: 1 !important;
 }
 /* Compact floating tool palette. Settings live in the same side menu as the inspector. */
 .tool-dock {
