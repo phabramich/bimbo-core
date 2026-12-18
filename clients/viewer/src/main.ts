@@ -1028,7 +1028,7 @@ export function bootstrap(): void {
       ui.inspectorHost.append(title);
       if (state.summary) {
         const counts = [state.summary.buildings.length, collectAllStoreys(state.summary).length, rooms.length]
-          .map((n, i) => !englishOnly && language==='ru' ? ['Зданий','Этажей','Помещений'][i]+' '+n : n + ' ' + ['building', 'storey', 'room'][i] + (n === 1 ? '' : 's'));
+          .map((n, i) => tx(['Buildings', 'Storeys', 'Rooms'][i]!) + ' ' + n);
         const open = systems.reduce((total, s) => total + s.openEndIds.length, 0);
         ui.inspectorHost.append(el('div', 'summary-line', counts.join(' · ')));
         const programs = new Map<string, number>();
@@ -1380,9 +1380,9 @@ export function bootstrap(): void {
       for (const item of state.diagnostics ?? []) {
         const row = el('div', 'issue');
         const issueTitle = item.code.replaceAll('_', ' ');
-        const description = !englishOnly && language === 'ru' && item.code === 'MEP_OPEN_FREE_END'
+        const description = !englishOnly && language !== 'en' && item.code === 'MEP_OPEN_FREE_END'
           ? tx('No cap or equipment connection.')
-          : !englishOnly && language === 'ru' && item.code === 'DOOR_SWING_BLOCKED'
+          : !englishOnly && language !== 'en' && item.code === 'DOOR_SWING_BLOCKED'
             ? tx('Door swing overlaps an item. Check the clearance on plan.')
             : item.message;
         row.append(el('strong', '', tx(issueTitle)), el('div', '', description));
@@ -3042,9 +3042,9 @@ export function bootstrap(): void {
     }
     ui.choices.querySelector('[data-tool=polygon]')?.after(ui.room);
     if (!activate) return;
-    if (ui.lang) {
-      ui.lang.disabled = activeId !== 'select' && activeId !== 'pan';
-      ui.lang.title = ui.lang.disabled ? tx('Return to Select (Esc)') : '';
+    for (const option of ui.lang) {
+      option.disabled = activeId !== 'select' && activeId !== 'pan';
+      option.title = option.disabled ? tx('Return to Select (Esc)') : '';
     }
     ui.magnetLabel.hidden=!['tape','move','polygon','wall','opening','place','route'].includes(activeId);
     ui.magnetic.onchange=()=>{viewport.snapToObjects=ui.magnetic.checked;};

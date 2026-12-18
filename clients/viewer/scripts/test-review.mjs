@@ -368,7 +368,24 @@ try {
   assert.equal((await run('context')).writable, false);
   await button('Главное меню').click();
   assert.equal(await page.getByRole('menuitemradio', { name: 'Русский' }).getAttribute('aria-checked'), 'true');
-  await page.getByRole('menuitemradio', { name: 'English' }).click();
+  for (const [locale, name, menu, edit] of [
+    ['de', 'Deutsch', 'Hauptmenü', 'Modell bearbeiten'],
+    ['es', 'Español', 'Menú principal', 'Editar modelo'],
+    ['fr', 'Français', 'Menu principal', 'Modifier le modèle'],
+    ['zh', '简体中文', '主菜单', '编辑模型'],
+    ['en', 'English', 'Main menu', 'Edit model'],
+  ]) {
+    assert.equal(await page.getByRole('menuitemradio').count(), 6);
+    await page.getByRole('menuitemradio', { name }).click();
+    await button(edit).waitFor();
+    await page.waitForFunction(() => window.bimbo?.revision() === 6);
+    assert.equal(await page.evaluate(() => document.documentElement.lang), locale);
+    assert.equal(await page.evaluate(() => localStorage.getItem('bimbo.language')), locale);
+    assert.equal(new URL(page.url()).searchParams.get('lang'), locale);
+    await button(menu).click();
+    assert.equal(await page.getByRole('menuitemradio', { name }).getAttribute('aria-checked'), 'true');
+  }
+  await page.keyboard.press('Escape');
   await button('Tape').waitFor();
   assert.deepEqual(errors, []);
   console.log('Dynamic wall placement, grant reset and language switch passed');
